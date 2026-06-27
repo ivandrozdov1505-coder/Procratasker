@@ -133,7 +133,7 @@ fun TaskDashboardScreen(
             "«Каждая минута планирования экономит до СЕМИ минут выполнения.»"
         )
     }
-    var currentQuoteIndex by remember { mutableStateOf(0) }
+    var currentQuoteIndex by remember { mutableStateOf((morningQuotes.indices).random()) }
 
     // Date header formatting
     val currentDateStr = remember {
@@ -426,7 +426,9 @@ fun TaskDashboardScreen(
                         }
                         IconButton(
                             onClick = {
-                                currentQuoteIndex = (currentQuoteIndex + 1) % morningQuotes.size
+                                if (morningQuotes.size > 1) {
+                                    currentQuoteIndex = morningQuotes.indices.filter { it != currentQuoteIndex }.random()
+                                }
                             },
                             modifier = Modifier.size(24.dp)
                         ) {
