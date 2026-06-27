@@ -28,7 +28,10 @@ data class GamificationProfile(
     val streakCount: Int = 0,
     val lastActiveDate: Long = 0L,
     val dailyTaskAddedCount: Int = 0,
-    val lastTaskAddedDate: Long = 0L
+    val lastTaskAddedDate: Long = 0L,
+    val dailyTaskCompletedCount: Int = 0,
+    val dailyXpEarned: Int = 0,
+    val lastTaskCompletedDate: Long = 0L
 ) {
     fun isThemeUnlocked(themeName: String): Boolean {
         return unlockedThemes.split(",").contains(themeName)

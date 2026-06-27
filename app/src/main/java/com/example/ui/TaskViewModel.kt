@@ -10,9 +10,11 @@ import com.example.data.GamificationProfile
 import com.example.utils.ReminderManager
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Calendar
 
 enum class SortOption(val displayName: String) {
     BY_PRIORITY("По приоритету"),
@@ -45,6 +47,10 @@ class TaskViewModel(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = GamificationProfile()
         )
+
+    val xpGainedEvents = MutableSharedFlow<Int>(extraBufferCapacity = 64)
+    val toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val confettiEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
 
     // Combined Flow containing final list of tasks based on all filters, sorts and Focus Mode
     val filteredTasks: StateFlow<List<Task>> = combine(
@@ -107,7 +113,8 @@ class TaskViewModel(
         }
 
         list
-    }.stateIn(
+    }.flowOn(Dispatchers.Default)
+    .stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -123,6 +130,7 @@ class TaskViewModel(
             val percentage = if (total > 0) (completed.toFloat() / total * 100).toInt() else 0
             TaskStats(total, completed, active, highPriority, percentage)
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -133,6 +141,12 @@ class TaskViewModel(
     private fun grantXp(profile: GamificationProfile, baseAmount: Int): GamificationProfile {
         val multiplier = if (profile.isBoostActive()) profile.boostMultiplier else 1.0f
         val multipliedAmount = (baseAmount * multiplier).toInt()
+        
+        if (multipliedAmount > 0) {
+            viewModelScope.launch {
+                xpGainedEvents.emit(multipliedAmount)
+            }
+        }
         
         var newXp = profile.currentXp + multipliedAmount
         val newTotalXp = profile.totalXp + multipliedAmount
@@ -169,6 +183,18 @@ class TaskViewModel(
         isUrgent: Boolean
     ) {
         viewModelScope.launch {
+            val profile = gamificationProfile.value
+            val currentTime = System.currentTimeMillis()
+            val todayStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(currentTime))
+            val lastAddedStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(profile.lastTaskAddedDate))
+            val isNewDay = todayStr != lastAddedStr
+
+            val newCount = if (isNewDay) 1 else profile.dailyTaskAddedCount + 1
+            if (newCount > 20) {
+                toastEvents.emit("Вы исчерпали лимит создания задач на сегодня (максимум 20 в день)!")
+                return@launch
+            }
+
             val task = Task(
                 title = title.trim(),
                 description = description.trim(),
@@ -182,22 +208,15 @@ class TaskViewModel(
             reminderManager.scheduleReminder(task.copy(id = id.toInt()))
 
             // XP ACCRUAL: +1 XP for adding a task (limit of 5 per day to prevent spam)
-            val profile = gamificationProfile.value
-            val currentTime = System.currentTimeMillis()
-            val todayStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(currentTime))
-            val lastAddedStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(profile.lastTaskAddedDate))
-            val isNewDay = todayStr != lastAddedStr
-
-            val newCount = if (isNewDay) 1 else profile.dailyTaskAddedCount + 1
             if (newCount <= 5) {
                 val updatedProfile = grantXp(profile, 1).copy(
                     dailyTaskAddedCount = newCount,
                     lastTaskAddedDate = currentTime
                 )
                 repository.updateProfile(updatedProfile)
-            } else if (isNewDay) {
+            } else {
                 val updatedProfile = profile.copy(
-                    dailyTaskAddedCount = 1,
+                    dailyTaskAddedCount = newCount,
                     lastTaskAddedDate = currentTime
                 )
                 repository.updateProfile(updatedProfile)
@@ -212,56 +231,126 @@ class TaskViewModel(
         }
     }
 
-    fun toggleTaskCompletion(task: Task) {
+    fun toggleTaskCompletion(task: Task, completedInFocusMode: Boolean = false) {
+        if (task.isCompleted) {
+            viewModelScope.launch {
+                toastEvents.emit("Выполненную задачу нельзя вернуть в список активных!")
+            }
+            return
+        }
         viewModelScope.launch {
-            val updatedTask = task.copy(isCompleted = !task.isCompleted)
+            val updatedTask = task.copy(isCompleted = true)
             repository.update(updatedTask)
-            if (updatedTask.isCompleted) {
-                reminderManager.cancelReminder(updatedTask)
+            reminderManager.cancelReminder(updatedTask)
 
-                // XP ACCRUAL on task completion
-                val profile = gamificationProfile.value
-                val currentTime = System.currentTimeMillis()
+            // XP ACCRUAL on task completion
+            val profile = gamificationProfile.value
+            val currentTime = System.currentTimeMillis()
 
-                // Same-day completion bonus: +5 XP
-                val format = SimpleDateFormat("yyyyMMdd", Locale.US)
-                val isSameDay = format.format(Date(currentTime)) == format.format(Date(task.createdAt))
-                val sameDayBonus = if (isSameDay) 5 else 0
+            // Date tracking
+            val format = SimpleDateFormat("yyyyMMdd", Locale.US)
+            val todayStr = format.format(Date(currentTime))
+            val lastCompletedStr = if (profile.lastTaskCompletedDate > 0L) format.format(Date(profile.lastTaskCompletedDate)) else ""
+            val isNewDay = todayStr != lastCompletedStr
 
-                // Base XP based on Priority
-                val baseXp = when (task.priority) {
-                    TaskPriority.LOW -> 10
-                    TaskPriority.MEDIUM -> 25
-                    TaskPriority.HIGH -> 75
+            val yesterdayCal = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+            }
+            val yesterdayStr = format.format(yesterdayCal.time)
+            val lastActiveStr = if (profile.lastActiveDate > 0L) format.format(Date(profile.lastActiveDate)) else ""
+
+            // Streak preservation: check if yesterday was completed or today already is active
+            val streakPreserved = lastActiveStr == todayStr || lastActiveStr == yesterdayStr
+            var activeStreakCount = if (streakPreserved) profile.streakCount else 0
+
+            // Reset daily stats if it is a new day
+            var currentDailyCompleted = if (isNewDay) 0 else profile.dailyTaskCompletedCount
+            var currentDailyXpEarned = if (isNewDay) 0 else profile.dailyXpEarned
+
+            val completedTodayIndex = currentDailyCompleted + 1
+
+            // 2. Diminishing returns base XP calculation
+            val baseXp = when {
+                completedTodayIndex <= 10 -> {
+                    // First 10 tasks: Full XP
+                    when (task.priority) {
+                        TaskPriority.LOW -> 10
+                        TaskPriority.MEDIUM -> 25
+                        TaskPriority.HIGH -> 75
+                    }
                 }
-
-                val amountWithBonus = baseXp + sameDayBonus
-
-                // Task Series (Streak) Bonus: consecutive task completions
-                val newStreakCount = profile.streakCount + 1
-                val seriesMultiplier = when {
-                    newStreakCount >= 10 -> 1.50f // +50% Series
-                    newStreakCount >= 5 -> 1.25f  // +25% Series
-                    newStreakCount >= 3 -> 1.10f  // +10% Series
-                    else -> 1.00f
+                completedTodayIndex <= 30 -> {
+                    // 11-30 tasks: 2-3 XP (3 XP for Low/Medium, 5 XP for High)
+                    if (task.priority == TaskPriority.HIGH) 5 else 3
                 }
+                else -> {
+                    // After 30 tasks: almost nothing
+                    1
+                }
+            }
 
-                val finalXpGranted = (amountWithBonus * seriesMultiplier).toInt()
+            // Same-day completion bonus: +5 XP
+            val isSameDay = format.format(Date(currentTime)) == format.format(Date(task.createdAt))
+            val sameDayBonus = if (isSameDay) 5 else 0
 
-                val updatedProfile = grantXp(profile, finalXpGranted).copy(
-                    streakCount = newStreakCount,
-                    lastActiveDate = currentTime
-                )
-                repository.updateProfile(updatedProfile)
-            } else {
-                reminderManager.scheduleReminder(updatedTask)
-                
-                // Break task series nicely but do not deduct hard-earned XP
-                val profile = gamificationProfile.value
-                val updatedProfile = profile.copy(
-                    streakCount = maxOf(0, profile.streakCount - 1)
-                )
-                repository.updateProfile(updatedProfile)
+            // 3. Quality/Major Task Bonuses
+            var qualityBonus = 0
+            if (completedInFocusMode) {
+                qualityBonus += 20 // Focus Mode Bonus
+            }
+            if (task.dueDate != null) {
+                qualityBonus += 15 // Deadline Bonus
+            }
+            if (task.isImportant && task.isUrgent) {
+                qualityBonus += 25 // Eisenhower Quadrant I Bonus
+            }
+            // Duration/Time investment (>25 minutes elapsed since task creation)
+            if (currentTime - task.createdAt > 25 * 60 * 1000L) {
+                qualityBonus += 30 // Deep Focus / Long-running task Bonus
+            }
+
+            val totalBaseXpToGrant = baseXp + sameDayBonus + qualityBonus
+
+            // Task Series (Streak) Bonus: consecutive task completions
+            val seriesMultiplier = when {
+                activeStreakCount >= 10 -> 1.50f // +50% Series
+                activeStreakCount >= 5 -> 1.25f  // +25% Series
+                activeStreakCount >= 3 -> 1.10f  // +10% Series
+                else -> 1.00f
+            }
+
+            val finalXpGranted = (totalBaseXpToGrant * seriesMultiplier).toInt()
+
+            // Update today's totals
+            val newDailyCompleted = completedTodayIndex
+            val newDailyXpEarned = currentDailyXpEarned + finalXpGranted
+
+            // 5. Meaningful Day Series Streak Check
+            // 30 XP minimum OR 3 completed tasks today
+            val isMeaningfulToday = newDailyXpEarned >= 30 || newDailyCompleted >= 3
+            val previouslyMeaningful = currentDailyXpEarned >= 30 || currentDailyCompleted >= 3
+            val justReachedDailyGoal = isMeaningfulToday && !previouslyMeaningful
+            var newLastActiveDate = profile.lastActiveDate
+            
+            if (isMeaningfulToday && lastActiveStr != todayStr) {
+                // Pushed streak forward!
+                activeStreakCount += 1
+                newLastActiveDate = currentTime
+                toastEvents.emit("Осмысленный день! Серия продлена до $activeStreakCount дней 🔥")
+            }
+
+            val profileWithXp = grantXp(profile, finalXpGranted)
+            val updatedProfile = profileWithXp.copy(
+                streakCount = activeStreakCount,
+                lastActiveDate = newLastActiveDate,
+                dailyTaskCompletedCount = newDailyCompleted,
+                dailyXpEarned = newDailyXpEarned,
+                lastTaskCompletedDate = currentTime
+            )
+            repository.updateProfile(updatedProfile)
+
+            if (justReachedDailyGoal || task.isImportant || task.priority == TaskPriority.HIGH) {
+                confettiEvents.emit(Unit)
             }
         }
     }

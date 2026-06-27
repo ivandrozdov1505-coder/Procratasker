@@ -286,8 +286,7 @@ fun StatsTabContent(
     stats: TaskStats,
     profile: GamificationProfile
 ) {
-    val completedTasks = tasks.filter { it.isCompleted }
-    val totalTimeSavedStr = "${completedTasks.size * 25} мин"
+    val totalTimeSavedStr = "${stats.completed * 25} мин"
     val levelTier = (stats.completed / 5) + 1
 
     Column(
@@ -705,7 +704,7 @@ fun ChaosAndBoostsTabContent(
         )
 
         // Item 2: Shuffle Priorities
-        val activeTasks = tasks.filter { !it.isCompleted }
+        val activeTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
         BoostItemRow(
             title = "🌀 Перемешать Приоритеты Дня",
             description = "Равномерно меняет приоритеты ваших текущих задач для новизны. Стоимость: 10 XP",

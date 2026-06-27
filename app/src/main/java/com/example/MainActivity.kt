@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -826,15 +827,23 @@ fun TaskDashboardScreen(
         var selectedQuadrant by remember { mutableStateOf(1) } // 1..4
 
         // Categorized tasks lists
-        val q1Tasks = tasks.filter { it.isImportant && it.isUrgent }
-        val q2Tasks = tasks.filter { it.isImportant && !it.isUrgent }
-        val q3Tasks = tasks.filter { !it.isImportant && it.isUrgent }
-        val q4Tasks = tasks.filter { !it.isImportant && !it.isUrgent }
+        val (q1Tasks, q2Tasks, q3Tasks, q4Tasks) = remember(tasks) {
+            listOf(
+                tasks.filter { it.isImportant && it.isUrgent },
+                tasks.filter { it.isImportant && !it.isUrgent },
+                tasks.filter { !it.isImportant && it.isUrgent },
+                tasks.filter { !it.isImportant && !it.isUrgent }
+            )
+        }
 
-        val q1ActiveCount = q1Tasks.count { !it.isCompleted }
-        val q2ActiveCount = q2Tasks.count { !it.isCompleted }
-        val q3ActiveCount = q3Tasks.count { !it.isCompleted }
-        val q4ActiveCount = q4Tasks.count { !it.isCompleted }
+        val (q1ActiveCount, q2ActiveCount, q3ActiveCount, q4ActiveCount) = remember(q1Tasks, q2Tasks, q3Tasks, q4Tasks) {
+            listOf(
+                q1Tasks.count { !it.isCompleted },
+                q2Tasks.count { !it.isCompleted },
+                q3Tasks.count { !it.isCompleted },
+                q4Tasks.count { !it.isCompleted }
+            )
+        }
 
         val activeQuadrantInfo = remember(selectedQuadrant, q1Tasks, q2Tasks, q3Tasks, q4Tasks) {
             when (selectedQuadrant) {
@@ -1094,7 +1103,7 @@ fun TaskDashboardScreen(
             TabSwitcherSection()
             FocusTimerScreen(
                 tasks = tasks,
-                onToggleTaskComplete = { task -> viewModel.toggleTaskCompletion(task) },
+                onToggleTaskComplete = { task -> viewModel.toggleTaskCompletion(task, completedInFocusMode = true) },
                 modifier = Modifier.fillMaxWidth(),
                 isScrollable = false
             )
@@ -1150,15 +1159,23 @@ fun TaskDashboardScreen(
 
     // High fidelity diagnostics/progress bottom sheet dialog details report
     if (showStatsBottomSheet) {
-        val q1Count = tasks.count { it.isImportant && it.isUrgent }
-        val q2Count = tasks.count { it.isImportant && !it.isUrgent }
-        val q3Count = tasks.count { !it.isImportant && it.isUrgent }
-        val q4Count = tasks.count { !it.isImportant && !it.isUrgent }
+        val (q1Count, q2Count, q3Count, q4Count) = remember(tasks) {
+            listOf(
+                tasks.count { it.isImportant && it.isUrgent },
+                tasks.count { it.isImportant && !it.isUrgent },
+                tasks.count { !it.isImportant && it.isUrgent },
+                tasks.count { !it.isImportant && !it.isUrgent }
+            )
+        }
         
-        val q1Done = tasks.count { it.isImportant && it.isUrgent && it.isCompleted }
-        val q2Done = tasks.count { it.isImportant && !it.isUrgent && it.isCompleted }
-        val q3Done = tasks.count { !it.isImportant && it.isUrgent && it.isCompleted }
-        val q4Done = tasks.count { !it.isImportant && !it.isUrgent && it.isCompleted }
+        val (q1Done, q2Done, q3Done, q4Done) = remember(tasks) {
+            listOf(
+                tasks.count { it.isImportant && it.isUrgent && it.isCompleted },
+                tasks.count { it.isImportant && !it.isUrgent && it.isCompleted },
+                tasks.count { !it.isImportant && it.isUrgent && it.isCompleted },
+                tasks.count { !it.isImportant && !it.isUrgent && it.isCompleted }
+            )
+        }
 
         val completedCount = stats.completed
         val userRank = when {
@@ -1263,6 +1280,43 @@ fun TaskDashboardScreen(
                     Text("Отлично", color = activeAccentColor)
                 }
             }
+        )
+    }
+
+    var activeXpAnimAmount by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.xpGainedEvents.collect { amount ->
+            activeXpAnimAmount = amount
+        }
+    }
+
+    val context = LocalContext.current
+    LaunchedEffect(viewModel) {
+        viewModel.toastEvents.collect { message ->
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    activeXpAnimAmount?.let { amount ->
+        com.example.ui.XpAnimationOverlay(
+            xpAmount = amount,
+            profile = gamificationProfile,
+            onDismiss = { activeXpAnimAmount = null }
+        )
+    }
+
+    var showConfetti by remember { mutableStateOf(false) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.confettiEvents.collect {
+            showConfetti = true
+        }
+    }
+
+    if (showConfetti) {
+        com.example.ui.ConfettiOverlay(
+            onDismiss = { showConfetti = false }
         )
     }
 }

@@ -439,7 +439,7 @@ fun FocusTimerScreen(
             onDismissRequest = { showTaskPicker = false },
             title = { Text("Выберите задачу для фокуса") },
             text = {
-                val activeTasks = tasks.filter { !it.isCompleted }
+                val activeTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
                 if (activeTasks.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
@@ -456,7 +456,7 @@ fun FocusTimerScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(activeTasks) { task ->
+                        items(items = activeTasks, key = { it.id }) { task ->
                             Card(
                                 onClick = {
                                     selectedTaskForFocus = task
