@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,7 +60,8 @@ val Categories = listOf(
     CategoryItem("Учеба", Icons.Default.School, CatStudyColor),
     CategoryItem("Покупки", Icons.Default.ShoppingCart, CatShoppingColor),
     CategoryItem("Здоровье", Icons.Default.Favorite, CatHealthColor),
-    CategoryItem("Другое", Icons.Default.List, CatOtherColor)
+    CategoryItem("Челлендж", Icons.Default.Star, Color(0xFF8B5CF6)),
+    CategoryItem("Другое", Icons.AutoMirrored.Filled.List, CatOtherColor)
 )
 
 fun getCategoryColor(name: String): Color {
@@ -66,7 +69,7 @@ fun getCategoryColor(name: String): Color {
 }
 
 fun getCategoryIcon(name: String): ImageVector {
-    return Categories.find { it.name.equals(name, ignoreCase = true) }?.icon ?: Icons.Default.List
+    return Categories.find { it.name.equals(name, ignoreCase = true) }?.icon ?: Icons.AutoMirrored.Filled.List
 }
 
 fun formatDueDate(timestamp: Long?): String {
@@ -91,6 +94,9 @@ fun TaskCard(
     onDelete: () -> Unit,
     onDuplicate: (() -> Unit)? = null,
     onUpdateTask: ((Task) -> Unit)? = null,
+    onPostponeTask: ((Task) -> Unit)? = null,
+    allTasks: List<Task> = emptyList(),
+    onViewDetails: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val categoryColor = getCategoryColor(task.category)
@@ -129,6 +135,7 @@ fun TaskCard(
     )
 
     var subtasksExpanded by remember { mutableStateOf(false) }
+    var isCardExpanded by remember { mutableStateOf(false) }
     var newSubtaskTitle by remember { mutableStateOf("") }
     var showDelegateDialog by remember { mutableStateOf(false) }
 
@@ -172,9 +179,10 @@ fun TaskCard(
             .testTag("task_item_card_${task.id}")
             .shadow(
                 elevation = if (isCompletedLocal) 1.dp else 4.dp,
-                shape = RoundedCornerShape(16.dp)
-            ),
-        shape = RoundedCornerShape(16.dp),
+                shape = androidx.compose.foundation.shape.CircleShape
+            )
+            .clickable { onViewDetails?.invoke() ?: run { isCardExpanded = !isCardExpanded } },
+        shape = androidx.compose.foundation.shape.CircleShape,
         colors = CardDefaults.cardColors(
             containerColor = if (isCompletedLocal) {
                 MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
@@ -289,8 +297,8 @@ fun TaskCard(
                                             fontWeight = FontWeight.SemiBold
                                         ),
                                         color = textColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        maxLines = if (isCardExpanded) Int.MAX_VALUE else 1,
+                                        overflow = if (isCardExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (isOverdue) {
@@ -314,9 +322,50 @@ fun TaskCard(
                                     } else {
                                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                                     },
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = if (isCardExpanded) Int.MAX_VALUE else 2,
+                                    overflow = if (isCardExpanded) TextOverflow.Clip else TextOverflow.Ellipsis
                                 )
+                            }
+
+                            // --- LINKED TASKS CHIPS ---
+                            val linkedIds = task.getLinkedTaskIds()
+                            val linkedTasks = allTasks.filter { linkedIds.contains(it.id) }
+                            if (linkedTasks.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Link,
+                                        contentDescription = "Связанные задачи",
+                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Связи:",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                    )
+                                    linkedTasks.forEach { lt ->
+                                        val statusLabel = if (lt.isCompleted) "✔️" else "⏳"
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = "${lt.title} $statusLabel",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -408,7 +457,7 @@ fun TaskCard(
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.List,
+                                    imageVector = Icons.AutoMirrored.Filled.List,
                                     contentDescription = "Чеклист подзадач",
                                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isCompletedLocal) 0.3f else 0.6f),
                                     modifier = Modifier.size(12.dp)
@@ -458,11 +507,15 @@ fun TaskCard(
                             }
 
                             // Snooze (+1 Day) Button
-                            if (onUpdateTask != null) {
+                            if (onPostponeTask != null || onUpdateTask != null) {
                                 IconButton(
                                     onClick = {
-                                        val newDueDate = (task.dueDate ?: System.currentTimeMillis()) + 86_400_000L
-                                        onUpdateTask(task.copy(dueDate = newDueDate))
+                                        if (onPostponeTask != null) {
+                                            onPostponeTask(task)
+                                        } else if (onUpdateTask != null) {
+                                            val newDueDate = (task.dueDate ?: System.currentTimeMillis()) + 86_400_000L
+                                            onUpdateTask(task.copy(dueDate = newDueDate))
+                                        }
                                     },
                                     modifier = Modifier.size(32.dp)
                                 ) {
@@ -497,7 +550,7 @@ fun TaskCard(
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Reply,
+                                        imageVector = Icons.AutoMirrored.Filled.Reply,
                                         contentDescription = "Делегировать",
                                         tint = Color(0xFFF59E0B).copy(alpha = if (isCompletedLocal) 0.3f else 0.8f),
                                         modifier = Modifier.size(18.dp)
@@ -543,7 +596,7 @@ fun TaskCard(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
                     
                     Text(
                         text = "Чеклист подзадач",
@@ -630,7 +683,7 @@ fun TaskCard(
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = "Добавить", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(imageVector = Icons.Default.Add, contentDescription = "Добавить", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -698,8 +751,8 @@ fun TaskCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(imageVector = Icons.Default.Send, contentDescription = "Поделиться", tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text("Отправить в мессенджер", color = Color.White)
+                        Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = "Поделиться", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text("Отправить в мессенджер", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             },
@@ -722,7 +775,7 @@ fun TaskStatsBanner(
             .fillMaxWidth()
             .testTag("task_stats_banner")
             .shadow(6.dp, RoundedCornerShape(24.dp)),
-        shape = RoundedCornerShape(24.dp),
+        shape = androidx.compose.foundation.shape.CircleShape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         )
@@ -858,8 +911,19 @@ fun TaskStatsBanner(
 @Composable
 fun TaskAddEditDialog(
     task: Task? = null, // If null, we are adding. If not null we are editing.
+    allAvailableTasks: List<Task> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (title: String, description: String, priority: TaskPriority, category: String, dueDate: Long?, isImportant: Boolean, isUrgent: Boolean) -> Unit
+    onSave: (
+        title: String,
+        description: String,
+        priority: TaskPriority,
+        category: String,
+        dueDate: Long?,
+        isImportant: Boolean,
+        isUrgent: Boolean,
+        subtasks: List<Subtask>,
+        linkedTaskIds: List<Int>
+    ) -> Unit
 ) {
     var title by remember { mutableStateOf(task?.title ?: "") }
     var description by remember { mutableStateOf(task?.description ?: "") }
@@ -871,6 +935,12 @@ fun TaskAddEditDialog(
 
     var showDatePicker by remember { mutableStateOf(false) }
     var titleError by remember { mutableStateOf(false) }
+
+    var subtasksList by remember { mutableStateOf(task?.getSubtasks() ?: emptyList<Subtask>()) }
+    var newSubtaskText by remember { mutableStateOf("") }
+    
+    var selectedLinkedTaskIds by remember { mutableStateOf(task?.getLinkedTaskIds() ?: emptyList<Int>()) }
+    var showLinkedTasksDropdown by remember { mutableStateOf(false) }
 
     val isEditing = task != null && task.id != 0
 
@@ -936,7 +1006,7 @@ fun TaskAddEditDialog(
                         .testTag("task_input_description"),
                     maxLines = 3,
                     leadingIcon = {
-                        Icon(imageVector = Icons.Default.Notes, contentDescription = null)
+                        Icon(imageVector = Icons.AutoMirrored.Filled.Notes, contentDescription = null)
                     }
                 )
 
@@ -1389,6 +1459,203 @@ fun TaskAddEditDialog(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // --- SUBTASKS SECTION ---
+                    Column {
+                        Text(
+                            text = "Подпункты задачи",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        
+                        // List of already added subtasks
+                        subtasksList.forEachIndexed { index, subtask ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Checkbox(
+                                    checked = subtask.isDone,
+                                    onCheckedChange = { checked ->
+                                        subtasksList = subtasksList.toMutableList().apply {
+                                            this[index] = subtask.copy(isDone = checked)
+                                        }
+                                    }
+                                )
+                                Text(
+                                    text = subtask.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        subtasksList = subtasksList.toMutableList().apply {
+                                            removeAt(index)
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Удалить подпункт",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+
+                        // Add Subtask input row
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newSubtaskText,
+                                onValueChange = { newSubtaskText = it },
+                                placeholder = { Text("Новый подпункт...", fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                shape = RoundedCornerShape(8.dp),
+                                singleLine = true
+                            )
+                            Button(
+                                onClick = {
+                                    if (newSubtaskText.isNotBlank()) {
+                                        subtasksList = subtasksList + Subtask(newSubtaskText.trim(), false)
+                                        newSubtaskText = ""
+                                    }
+                                },
+                                modifier = Modifier.height(48.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Add, contentDescription = "Добавить")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // --- LINKED TASKS SECTION ---
+                    Column {
+                        Text(
+                            text = "Связанные задачи",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // We filter out the current task itself so a task can't link to itself
+                        val otherTasks = allAvailableTasks.filter { it.id != (task?.id ?: 0) && !it.isCompleted }
+
+                        if (otherTasks.isEmpty()) {
+                            Text(
+                                text = "Нет других активных задач для связывания.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                        } else {
+                            // Toggle button/card for linking list
+                            OutlinedCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showLinkedTasksDropdown = !showLinkedTasksDropdown },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Link,
+                                            contentDescription = "Связанные задачи",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (selectedLinkedTaskIds.isEmpty()) "Связать с другими задачами..." else "Выбрано связанных задач: ${selectedLinkedTaskIds.size}",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (showLinkedTasksDropdown) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Развернуть"
+                                    )
+                                }
+                            }
+
+                            if (showLinkedTasksDropdown) {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        otherTasks.forEach { otherTask ->
+                                            val isLinked = selectedLinkedTaskIds.contains(otherTask.id)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        selectedLinkedTaskIds = if (isLinked) {
+                                                            selectedLinkedTaskIds - otherTask.id
+                                                        } else {
+                                                            selectedLinkedTaskIds + otherTask.id
+                                                        }
+                                                    }
+                                                    .padding(vertical = 4.dp, horizontal = 8.dp)
+                                            ) {
+                                                Checkbox(
+                                                    checked = isLinked,
+                                                    onCheckedChange = { checked ->
+                                                        selectedLinkedTaskIds = if (checked == true) {
+                                                            selectedLinkedTaskIds + otherTask.id
+                                                        } else {
+                                                            selectedLinkedTaskIds - otherTask.id
+                                                        }
+                                                    }
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Column {
+                                                    Text(
+                                                        text = otherTask.title,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                                    )
+                                                    if (otherTask.description.isNotBlank()) {
+                                                        Text(
+                                                            text = otherTask.description,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -1398,7 +1665,7 @@ fun TaskAddEditDialog(
                     if (title.isBlank()) {
                         titleError = true
                     } else {
-                        onSave(title, description, priority, category, dueDate, isImportant, isUrgent)
+                        onSave(title, description, priority, category, dueDate, isImportant, isUrgent, subtasksList, selectedLinkedTaskIds)
                     }
                 },
                 modifier = Modifier.testTag("dialog_save_button")
@@ -1450,6 +1717,548 @@ fun TaskAddEditDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+fun TaskDetailDialog(
+    task: Task,
+    allTasks: List<Task> = emptyList(),
+    onDismiss: () -> Unit,
+    onUpdateTask: (Task) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onPostponeTask: ((Task) -> Unit)? = null,
+    onDuplicate: (() -> Unit)? = null,
+    onNavigateToTask: ((Int) -> Unit)? = null
+) {
+    val categoryColor = getCategoryColor(task.category)
+    val categoryIcon = getCategoryIcon(task.category)
+    val priorityColor = getPriorityColor(task.priority)
+    val subtaskList = task.getSubtasks()
+    var newSubtaskText by remember { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
+    var isCompletedLocal by remember(task.isCompleted) { mutableStateOf(task.isCompleted) }
+
+    val formattedCreatedDate = remember(task.createdAt) {
+        val sdf = SimpleDateFormat("dd MMMM yyyy, HH:mm", Locale("ru"))
+        sdf.format(Date(task.createdAt))
+    }
+    
+    val formattedDueDate = remember(task.dueDate) {
+        task.dueDate?.let {
+            val sdf = SimpleDateFormat("dd MMMM yyyy, HH:mm", Locale("ru"))
+            sdf.format(Date(it))
+        }
+    }
+
+    val quadrantInfo = remember(task.isImportant, task.isUrgent) {
+        when {
+            task.isImportant && task.isUrgent -> Triple("Важно и Срочно (Квадрант I)", Color(0xFFEF4444), "🔥 Сделайте немедленно! Высокий приоритет.")
+            task.isImportant && !task.isUrgent -> Triple("Важно, но не срочно (Квадрант II)", Color(0xFF10B981), "📅 Запланируйте время для этой задачи. Это инвестиция в будущее.")
+            !task.isImportant && task.isUrgent -> Triple("Неважно, но срочно (Квадрант III)", Color(0xFFF59E0B), "👥 По возможности делегируйте или автоматизируйте.")
+            else -> Triple("Неважно и не срочно (Квадрант IV)", Color(0xFF64748B), "🗑️ Подумайте о том, чтобы убрать эту задачу из списка.")
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        ),
+        modifier = Modifier
+            .fillMaxWidth(0.95f)
+            .widthIn(max = 600.dp)
+            .windowInsetsPadding(WindowInsets.ime)
+            .padding(vertical = 24.dp),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(categoryColor.copy(alpha = 0.15f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = categoryIcon,
+                            contentDescription = null,
+                            tint = categoryColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = "Детали задачи",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Закрыть",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Task Checkbox and Title Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isCompletedLocal) categoryColor.copy(alpha = 0.15f) else Color.Transparent
+                            )
+                            .border(
+                                width = 2.dp,
+                                color = if (isCompletedLocal) categoryColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                isCompletedLocal = !isCompletedLocal
+                                if (isCompletedLocal) {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                }
+                                coroutineScope.launch {
+                                    kotlinx.coroutines.delay(250)
+                                    onUpdateTask(task.copy(isCompleted = isCompletedLocal, completedAt = if (isCompletedLocal) System.currentTimeMillis() else null))
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isCompletedLocal) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Завершено",
+                                tint = categoryColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = task.title,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                textDecoration = if (isCompletedLocal) TextDecoration.LineThrough else TextDecoration.None
+                            ),
+                            color = if (isCompletedLocal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (task.isCompleted && task.completedAt != null) {
+                            val compSdf = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale("ru"))
+                            Text(
+                                text = "Выполнено: ${compSdf.format(Date(task.completedAt))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = categoryColor.copy(alpha = 0.8f),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Badges row (Category + Priority + Quadrant)
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Category Badge
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(categoryColor.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(categoryIcon, contentDescription = null, tint = categoryColor, modifier = Modifier.size(14.dp))
+                            Text(task.category, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = categoryColor)
+                        }
+                    }
+
+                    // Priority Badge
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(priorityColor.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Flag, contentDescription = null, tint = priorityColor, modifier = Modifier.size(14.dp))
+                            Text("Приоритет: ${task.priority.displayName}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = priorityColor)
+                        }
+                    }
+
+                    // Eisenhower Quadrant Badge
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(quadrantInfo.second.copy(alpha = 0.15f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(quadrantInfo.first, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = quadrantInfo.second)
+                    }
+                }
+
+                // Eisenhower Quadrant tip card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = quadrantInfo.second.copy(alpha = 0.06f)),
+                    border = BorderStroke(1.dp, quadrantInfo.second.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = quadrantInfo.second,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = quadrantInfo.third,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+
+                // Dates Section (Created and Due date)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Создана: $formattedCreatedDate",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = if (task.dueDate != null) categoryColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (formattedDueDate != null) "Срок (дедлайн): $formattedDueDate" else "Срок: Не задан",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (formattedDueDate != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+                }
+
+                // Description/Notes Section
+                Column {
+                    Text(
+                        text = "Описание / Заметки",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(modifier = Modifier.padding(14.dp)) {
+                            if (task.description.isNotBlank()) {
+                                Text(
+                                    text = task.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else {
+                                Text(
+                                    text = "Нет дополнительного описания или заметок к этой задаче.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Subtasks Section
+                Column {
+                    Text(
+                        text = "Мини-задачи (${subtaskList.count { it.isDone }} из ${subtaskList.size})",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (subtaskList.isNotEmpty()) {
+                                subtaskList.forEachIndexed { idx, sub ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Checkbox(
+                                            checked = sub.isDone,
+                                            onCheckedChange = { checked ->
+                                                val updatedList = subtaskList.toMutableList()
+                                                updatedList[idx] = sub.copy(isDone = checked)
+                                                onUpdateTask(task.withSubtasks(updatedList))
+                                            },
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Text(
+                                            text = sub.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                textDecoration = if (sub.isDone) TextDecoration.LineThrough else TextDecoration.None
+                                            ),
+                                            color = if (sub.isDone) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val updatedList = subtaskList.toMutableList()
+                                                updatedList.removeAt(idx)
+                                                onUpdateTask(task.withSubtasks(updatedList))
+                                            },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Удалить подзадачу",
+                                                tint = PriorityHigh.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "У этой задачи нет мини-задач. Создайте первую ниже!",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+                            // Inline fast subtask adding
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = newSubtaskText,
+                                    onValueChange = { newSubtaskText = it },
+                                    placeholder = { Text("Новая мини-задача...", fontSize = 13.sp) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp),
+                                    textStyle = MaterialTheme.typography.bodyMedium,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    singleLine = true
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (newSubtaskText.isNotBlank()) {
+                                            val updatedList = subtaskList.toMutableList()
+                                            updatedList.add(Subtask(newSubtaskText.trim()))
+                                            onUpdateTask(task.withSubtasks(updatedList))
+                                            newSubtaskText = ""
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(categoryColor.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Добавить подзадачу",
+                                        tint = categoryColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Linked Tasks Section
+                val linkedIds = task.getLinkedTaskIds()
+                val linkedTasks = allTasks.filter { linkedIds.contains(it.id) }
+                if (linkedTasks.isNotEmpty()) {
+                    Column {
+                        Text(
+                            text = "Связанные задачи (${linkedTasks.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            linkedTasks.forEach { lt ->
+                                val statusIcon = if (lt.isCompleted) "✔️" else "⏳"
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                                        .clickable { onNavigateToTask?.invoke(lt.id) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                                        Text(
+                                            text = "${lt.title} $statusIcon",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Edit button
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onEdit()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = categoryColor),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("Изменить", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Postpone button (if available)
+                    if (onPostponeTask != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onPostponeTask(task)
+                            },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Отложить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    // Delete button
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onDelete()
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PriorityHigh),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, PriorityHigh.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Удалить", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun SwipeToDismissTaskCard(
     task: Task,
     onToggleComplete: () -> Unit,
@@ -1457,6 +2266,9 @@ fun SwipeToDismissTaskCard(
     onDelete: () -> Unit,
     onDuplicate: (() -> Unit)? = null,
     onUpdateTask: ((Task) -> Unit)? = null,
+    onPostponeTask: ((Task) -> Unit)? = null,
+    allTasks: List<Task> = emptyList(),
+    onViewDetails: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
@@ -1523,8 +2335,294 @@ fun SwipeToDismissTaskCard(
                 onEdit = onEdit,
                 onDelete = onDelete,
                 onDuplicate = onDuplicate,
-                onUpdateTask = onUpdateTask
+                onUpdateTask = onUpdateTask,
+                onPostponeTask = onPostponeTask,
+                allTasks = allTasks,
+                onViewDetails = onViewDetails
             )
         }
     )
 }
+
+@Composable
+fun CompactTaskCard(
+    task: Task,
+    onToggleComplete: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onUpdateTask: ((Task) -> Unit)? = null,
+    onPostponeTask: ((Task) -> Unit)? = null,
+    onViewDetails: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val categoryColor = getCategoryColor(task.category)
+    var isCompletedLocal by remember(task.isCompleted) { mutableStateOf(task.isCompleted) }
+    val coroutineScope = rememberCoroutineScope()
+    var showMenu by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("compact_task_card_${task.id}")
+            .shadow(
+                elevation = if (isCompletedLocal) 1.dp else 4.dp,
+                shape = RoundedCornerShape(24.dp)
+            )
+            .clickable { onViewDetails?.invoke() },
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface // Slate-colored dark background
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            // Header Row: Category Badge + Options Button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Category Capsule
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(categoryColor)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Small circular indicator of category color
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(Color(0xFF0A1C24), CircleShape)
+                        )
+                        Text(
+                            text = task.category,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0A1C24)
+                            )
+                        )
+                    }
+                }
+
+                // Options "..." button
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = "Опции",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Редактировать") },
+                            onClick = {
+                                showMenu = false
+                                onEdit()
+                            },
+                            leadingIcon = { Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp)) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Удалить") },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            },
+                            leadingIcon = { Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Task Title
+            Text(
+                text = task.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp
+                ),
+                color = if (isCompletedLocal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Deadline / Срок Row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CalendarToday,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                    modifier = Modifier.size(12.dp)
+                )
+                val deadlineText = if (task.dueDate != null) {
+                    val sdf = SimpleDateFormat("dd.MM HH:mm", Locale("ru"))
+                    "Deadline: ${sdf.format(Date(task.dueDate))}"
+                } else {
+                    "Deadline: 12:00."
+                }
+                Text(
+                    text = deadlineText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Subtask Mini-Tracker Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = categoryColor,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Мини-задачи",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                        )
+                    )
+                }
+
+                // Subtask progress indicator (Circular ring)
+                val subtaskList = task.getSubtasks()
+                val progress = if (subtaskList.isEmpty()) {
+                    if (isCompletedLocal) 1f else 0.4f
+                } else {
+                    subtaskList.count { it.isDone }.toFloat() / subtaskList.size
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(18.dp)
+                ) {
+                    CircularProgressIndicator(progress = { progress }, 
+                        
+                        color = categoryColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Action Buttons Row: ✓ Завершить and Отложить
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Complete Button
+                Box(
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isCompletedLocal) MaterialTheme.colorScheme.surfaceVariant else categoryColor)
+                        .clickable {
+                            isCompletedLocal = !isCompletedLocal
+                            coroutineScope.launch {
+                                kotlinx.coroutines.delay(300)
+                                onToggleComplete()
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = if (isCompletedLocal) categoryColor else Color(0xFF0A1C24),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = if (isCompletedLocal) "Сделано" else "Завершить",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isCompletedLocal) categoryColor else Color(0xFF0A1C24)
+                            )
+                        )
+                    }
+                }
+
+                // Postpone Button
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable {
+                            if (onPostponeTask != null) {
+                                onPostponeTask(task)
+                            } else if (onUpdateTask != null) {
+                                val newDueDate = (task.dueDate ?: System.currentTimeMillis()) + 86_400_000L
+                                onUpdateTask(task.copy(dueDate = newDueDate))
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Отложить",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            modifier = Modifier.size(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,15 +74,22 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: TaskViewModel = viewModel(
                 factory = TaskViewModelFactory(
+                    context = applicationContext,
                     repository = repository,
-                    reminderManager = com.example.utils.ReminderManager(applicationContext)
+                    reminderManager = com.example.utils.ReminderManager(applicationContext),
+                    backupManager = com.example.utils.BackupManager(applicationContext)
                 )
             )
             val profileState = viewModel.gamificationProfile.collectAsStateWithLifecycle()
             val activeTheme = profileState.value.activeTheme
 
             MyApplicationTheme(activeTheme = activeTheme) {
-                TaskDashboardScreen(viewModel = viewModel)
+                val isLoggedIn by viewModel.isGoogleLoggedIn.collectAsStateWithLifecycle()
+                if (isLoggedIn) {
+                    TaskDashboardScreen(viewModel = viewModel)
+                } else {
+                    GoogleSignInScreen(viewModel = viewModel)
+                }
             }
         }
     }
@@ -98,24 +109,28 @@ fun TaskDashboardScreen(
     val selectedStatus by viewModel.selectedStatus.collectAsStateWithLifecycle()
     val selectedSort by viewModel.selectedSort.collectAsStateWithLifecycle()
     val gamificationProfile by viewModel.gamificationProfile.collectAsStateWithLifecycle()
+    val completionReport by viewModel.completionReport.collectAsStateWithLifecycle()
 
     // State for Dialogs
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAiAssistantDialog by remember { mutableStateOf(false) }
     var taskTemplateForAdd by remember { mutableStateOf<Task?>(null) }
     var taskToEdit by remember { mutableStateOf<Task?>(null) }
+    var taskToViewDetailsId by remember { mutableStateOf<Int?>(null) }
+    val taskToViewDetails = tasks.find { it.id == taskToViewDetailsId }
     var showSortMenu by remember { mutableStateOf(false) }
 
     // Active screen navigation tab: 0 = Simple List, 1 = Eisenhower Matrix, 2 = Focus Timer
     var activeTab by remember { mutableStateOf(0) }
 
     // Premium Color Accent Customization
-    var activeAccentColor by remember { mutableStateOf(Color(0xFF10B981)) } // default Eco Emerald Green
-    var isThemeMenuExpanded by remember { mutableStateOf(false) }
+    var activeAccentColor by remember { mutableStateOf(Color(0xFF2FD091)) } // default Slate Teal Mint
+    var isThemeMenuExpanded by remember { mutableStateOf(true) }
     var showStatsBottomSheet by remember { mutableStateOf(false) }
 
     val themeOptions = remember {
         listOf(
-            Triple("Мята", Color(0xFF10B981), "Зеленый"),
+            Triple("Мята", Color(0xFF2FD091), "Зеленый"),
             Triple("Лаванда", Color(0xFF8B5CF6), "Фиолетовый"),
             Triple("Пламя", Color(0xFFEF4444), "Красный"),
             Triple("Кобальт", Color(0xFF2563EB), "Синий"),
@@ -137,8 +152,11 @@ fun TaskDashboardScreen(
 
     // Date header formatting
     val currentDateStr = remember {
-        val sdf = SimpleDateFormat("EEEE, d MMMM", Locale("ru"))
-        sdf.format(Date()).replaceFirstChar { it.uppercase() }
+        val sdfDay = SimpleDateFormat("EEEE", Locale("ru"))
+        val sdfDate = SimpleDateFormat("d MMMM", Locale("ru"))
+        val dayOfWeek = sdfDay.format(Date()).replaceFirstChar { it.uppercase() }
+        val dateMonth = sdfDate.format(Date()).lowercase()
+        "$dayOfWeek, $dateMonth"
     }
 
     val customColorScheme = MaterialTheme.colorScheme.copy(
@@ -160,6 +178,20 @@ fun TaskDashboardScreen(
                             .navigationBarsPadding()
                     ) {
                         FloatingActionButton(
+                            onClick = { showAiAssistantDialog = true },
+                            containerColor = Color(0xFF8B5CF6),
+                            contentColor = Color.White,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("ai_assistant_fab")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "ИИ Ассистент",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        FloatingActionButton(
                             onClick = { showAddDialog = true },
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -179,72 +211,118 @@ fun TaskDashboardScreen(
         ) { innerPadding ->
             // Helper Local Composables to avoid duplicate definition
             val HeaderSection = @Composable {
-                // 1. Sleek Header with dynamic date and productivity greetings
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = currentDateStr,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.5.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    // 1. Sleek Header with date on left and mini hero profile on right
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Мои Дела",
-                            style = MaterialTheme.typography.headlineLarge.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.5).sp
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Settings Palette Trigger Icon
+                            Text(
+                                text = currentDateStr,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            )
                             IconButton(
                                 onClick = { isThemeMenuExpanded = !isThemeMenuExpanded },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), CircleShape)
+                                modifier = Modifier.size(24.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Palette,
-                                    contentDescription = "Палитра интерфейса",
-                                    tint = activeAccentColor
+                                    contentDescription = "Выбор темы",
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
 
-                            // Small indicator badge for high priority tasks
-                            if (stats.uncompletedHighPriority > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val xpRequiredForBar = gamificationProfile.level * 1000 // In reference it is 1000 XP
+                            val progress = gamificationProfile.currentXp.toFloat() / xpRequiredForBar.coerceAtLeast(1)
+                            
+                            val googleUserName by viewModel.googleUserName.collectAsStateWithLifecycle()
+                            val googleUserEmail by viewModel.googleUserEmail.collectAsStateWithLifecycle()
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.clickable { activeTab = 3 }
+                            ) {
                                 Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(PriorityHigh.copy(alpha = 0.15f))
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.size(42.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "Срочно: ${stats.uncompletedHighPriority}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                        color = PriorityHigh
+                                    // Background circle
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .background(Color.Transparent, CircleShape)
+                                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), CircleShape)
+                                    )
+                                    // Progress arc
+                                    CircularProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, 
+                                        
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    // Icon inside
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
+
+                                Column {
+                                    Text(
+                                        text = googleUserName ?: "Герой",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = googleUserEmail ?: "${gamificationProfile.currentXp} / $xpRequiredForBar XP",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+
+                            IconButton(
+                                onClick = { viewModel.logoutFromGoogle() },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color.Red.copy(alpha = 0.1f), CircleShape)
+                                    .border(1.dp, Color.Red.copy(alpha = 0.3f), CircleShape)
+                                    .testTag("logout_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = "Выйти из аккаунта Google",
+                                    tint = Color.Red,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
 
-                    // Expandable Theme Selection Row
+                    // 2. Expandable Theme Selection Row
                     if (isThemeMenuExpanded) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
@@ -294,150 +372,397 @@ fun TaskDashboardScreen(
                         }
                     }
 
-                    // Gamification: Level and XP Progress (Hero Profile)
-                    Spacer(modifier = Modifier.height(16.dp))
+                    // 3. Weekly Momentum Section
+                    Spacer(modifier = Modifier.height(12.dp))
                     Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { activeTab = 3 },
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+                            containerColor = MaterialTheme.colorScheme.surface
                         ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Недельный ритм",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                )
+                                IconButton(
+                                    onClick = { isThemeMenuExpanded = !isThemeMenuExpanded },
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isThemeMenuExpanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Палитра интерфейса",
+                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            
+                            val daysOfWeek = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+                            val calendar = java.util.Calendar.getInstance()
+                            val currentDayOfWeekIndex = when (calendar.get(java.util.Calendar.DAY_OF_WEEK)) {
+                                java.util.Calendar.MONDAY -> 0
+                                java.util.Calendar.TUESDAY -> 1
+                                java.util.Calendar.WEDNESDAY -> 2
+                                java.util.Calendar.THURSDAY -> 3
+                                java.util.Calendar.FRIDAY -> 4
+                                java.util.Calendar.SATURDAY -> 5
+                                java.util.Calendar.SUNDAY -> 6
+                                else -> 2 // Default Wednesday
+                            }
+
+                            val weekDates = remember {
+                                val cal = java.util.Calendar.getInstance()
+                                val currentIdx = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                                    java.util.Calendar.MONDAY -> 0
+                                    java.util.Calendar.TUESDAY -> 1
+                                    java.util.Calendar.WEDNESDAY -> 2
+                                    java.util.Calendar.THURSDAY -> 3
+                                    java.util.Calendar.FRIDAY -> 4
+                                    java.util.Calendar.SATURDAY -> 5
+                                    java.util.Calendar.SUNDAY -> 6
+                                    else -> 0
+                                }
+                                cal.add(java.util.Calendar.DAY_OF_YEAR, -currentIdx)
+                                (0..6).map { i ->
+                                    val tempCal = cal.clone() as java.util.Calendar
+                                    tempCal.add(java.util.Calendar.DAY_OF_YEAR, i)
+                                    tempCal.get(java.util.Calendar.DAY_OF_MONTH)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                daysOfWeek.forEachIndexed { index, day ->
+                                    val isSelectedDay = index == currentDayOfWeekIndex
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = day,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                            color = if (isSelectedDay) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .background(
+                                                    color = if (isSelectedDay) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = CircleShape
+                                                )
+                                                .then(
+                                                    if (isSelectedDay) {
+                                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val dateNum = weekDates.getOrNull(index) ?: (index + 1)
+                                            Text(
+                                                text = "$dateNum",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isSelectedDay) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (isSelectedDay) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Level Info Card (Уровень X)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Уровень ${gamificationProfile.level}",
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.5).sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "До следующего уровня",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                
+                                Button(
+                                    onClick = { activeTab = 3 },
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Text(
+                                        text = "Кабинет Героя",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+
+                            val xpRequired = gamificationProfile.level * 1000
+                            val xpProgress = (gamificationProfile.currentXp.toFloat() / xpRequired).coerceIn(0f, 1f)
+                            val primaryColor = MaterialTheme.colorScheme.primary
+                            
+                            val surfaceColor = MaterialTheme.colorScheme.surface
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.size(80.dp)
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val strokeWidth = 6.dp.toPx()
+                                    val radius = (size.minDimension - strokeWidth) / 2
+                                    
+                                    drawCircle(
+                                        color = surfaceColor,
+                                        radius = radius,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth)
+                                    )
+                                    
+                                    drawArc(
+                                        color = primaryColor,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f * xpProgress,
+                                        useCenter = false,
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = strokeWidth,
+                                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                        )
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Icon(
                                         imageVector = Icons.Default.EmojiEvents,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Уровень ${gamificationProfile.level}",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        text = "XP",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text(
-                                        text = "Кабинет Героя",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            
-                            val xpRequired = gamificationProfile.level * 100
-                            val xpProgress = (gamificationProfile.currentXp.toFloat() / xpRequired).coerceIn(0f, 1f)
-                            
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "До следующего уровня",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "${gamificationProfile.currentXp} / $xpRequired XP",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { xpProgress },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                            )
                         }
                     }
-                }
 
-                // 2. Linear Progressive Statistic Banner (Click to open analytics)
-                TaskStatsBanner(
-                    stats = stats,
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                        .clickable { activeTab = 3 }
-                )
-
-                // Time-Of-Day Greeting & Dynamic Tip Row
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = activeAccentColor.copy(alpha = 0.05f)
-                    ),
-                    border = BorderStroke(1.dp, activeAccentColor.copy(alpha = 0.15f))
-                ) {
+                    // 5. Task Focus Header and Mini Grid Cards
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Фокус задач",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
+                        Card(
                             modifier = Modifier
-                                .size(36.dp)
-                                .background(activeAccentColor.copy(alpha = 0.12f), CircleShape),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .height(130.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Lightbulb,
-                                contentDescription = null,
-                                tint = activeAccentColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Совет продуктивности",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = activeAccentColor
-                            )
-                            Text(
-                                text = morningQuotes[currentQuoteIndex],
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (morningQuotes.size > 1) {
-                                    currentQuoteIndex = morningQuotes.indices.filter { it != currentQuoteIndex }.random()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Фокус Дня",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                )
+                                
+                                val activeHighPriorityTasks = remember(tasks) {
+                                    tasks.filter { !it.isCompleted }.sortedByDescending { it.priorityLevel }.take(3)
                                 }
-                            },
-                            modifier = Modifier.size(24.dp)
+                                
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (activeHighPriorityTasks.isEmpty()) {
+                                        Text("1. Фокус Дня", style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                                        Text("2. Прогресс задач", style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                                        Text("3. Задайте задачи", style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                                    } else {
+                                        activeHighPriorityTasks.forEachIndexed { idx, t ->
+                                            Text(
+                                                text = "${idx + 1}. ${t.title}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(130.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Обновить совет",
-                                tint = activeAccentColor.copy(alpha = 0.6f),
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Прогресс Задач",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier.align(Alignment.Start)
+                                )
+                                
+                                val progressVal = if (stats.total > 0) stats.completed.toFloat() / stats.total else 0f
+                                val surfaceColor = MaterialTheme.colorScheme.surface
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(52.dp)
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val sw = 4.dp.toPx()
+                                        val r = (size.minDimension - sw) / 2
+                                        drawCircle(
+                                            color = surfaceColor,
+                                            radius = r,
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw)
+                                        )
+                                        drawArc(
+                                            color = activeAccentColor,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * progressVal,
+                                            useCenter = false,
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                                width = sw,
+                                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                            )
+                                        )
+                                    }
+                                }
+                                
+                                Text(
+                                    text = "${stats.completed}/${stats.total} Задач завершено",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(130.dp)
+                                .clickable {
+                                    if (morningQuotes.size > 1) {
+                                        currentQuoteIndex = morningQuotes.indices.filter { it != currentQuoteIndex }.random()
+                                    }
+                                },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Совет",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Lightbulb,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                                
+                                Text(
+                                    text = morningQuotes[currentQuoteIndex],
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                
+                                Text(
+                                    text = "Обновить >",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 8.sp, color = MaterialTheme.colorScheme.primary)
+                                )
+                            }
                         }
                     }
                 }
@@ -460,7 +785,7 @@ fun TaskDashboardScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(CircleShape)
                             .background(if (activeTab == 0) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .clickable { activeTab = 0 }
                             .padding(vertical = 10.dp)
@@ -472,7 +797,7 @@ fun TaskDashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.List,
+                                imageVector = Icons.AutoMirrored.Filled.List,
                                 contentDescription = null,
                                 tint = if (activeTab == 0) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                 modifier = Modifier.size(18.dp)
@@ -490,7 +815,7 @@ fun TaskDashboardScreen(
                     Box(
                         modifier = Modifier
                             .weight(1.3f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(CircleShape)
                             .background(if (activeTab == 1) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .clickable { activeTab = 1 }
                             .padding(vertical = 10.dp)
@@ -520,7 +845,7 @@ fun TaskDashboardScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(CircleShape)
                             .background(if (activeTab == 2) MaterialTheme.colorScheme.primary else Color.Transparent)
                             .clickable { activeTab = 2 }
                             .padding(vertical = 10.dp)
@@ -577,11 +902,11 @@ fun TaskDashboardScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { viewModel.searchQuery.value = it },
-                        placeholder = { Text("Поиск задач...") },
+                        placeholder = { Text("Все задачи") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Search,
-                                contentDescription = "Search",
+                                contentDescription = "Поиск",
                                 tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                             )
                         },
@@ -618,12 +943,12 @@ fun TaskDashboardScreen(
                                 .size(52.dp)
                                 .background(
                                     color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = RoundedCornerShape(24.dp)
                                 )
                                 .testTag("sort_menu_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Sort,
+                                imageVector = Icons.Default.FilterList,
                                 contentDescription = "Сортировка",
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -665,90 +990,6 @@ fun TaskDashboardScreen(
                         }
                     }
                 }
-            }
-
-            // 4. Status Chips Row (Все / Активные / Выполненные)
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    StatusFilter.values().forEach { filter ->
-                        val isSelected = selectedStatus == filter
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { viewModel.selectedStatus.value = filter },
-                            label = { Text(text = filter.displayName) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier.testTag("status_chip_${filter.name}")
-                        )
-                    }
-                }
-            }
-
-            // 5. Category scroll list
-            item {
-                Text(
-                    text = "Категории",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                    modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)
-                )
-            }
-
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // "Все" Chip helper
-                    val isAllSelected = selectedCategory == "Все"
-                    FilterChip(
-                        selected = isAllSelected,
-                        onClick = { viewModel.selectedCategory.value = "Все" },
-                        label = { Text(text = "Все категории") },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier.testTag("category_chip_All")
-                    )
-
-                    Categories.forEach { cat ->
-                        val isCatSelected = selectedCategory == cat.name
-                        FilterChip(
-                            selected = isCatSelected,
-                            onClick = { viewModel.selectedCategory.value = cat.name },
-                            label = { Text(text = cat.name) },
-                            leadingIcon = {
-                                Icon(imageVector = cat.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = cat.color.copy(alpha = 0.2f),
-                                selectedLabelColor = cat.color,
-                                selectedLeadingIconColor = cat.color
-                            ),
-                            modifier = Modifier.testTag("category_chip_${cat.name}")
-                        )
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(12.dp))
             }
 
             // 6. Dynamic Scrollable Listing of Task objects with animated states
@@ -803,26 +1044,109 @@ fun TaskDashboardScreen(
                     }
                 }
             } else {
-                items(
-                    items = tasks,
-                    key = { it.id },
-                    contentType = { "taskCard" }
-                ) { task ->
-                    SwipeToDismissTaskCard(
-                        task = task,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                        onToggleComplete = { viewModel.toggleTaskCompletion(task) },
-                        onEdit = { taskToEdit = task },
-                        onDelete = { viewModel.deleteTask(task) },
-                        onDuplicate = {
-                            viewModel.addTask(task.title, task.description, task.priority, task.category, task.dueDate, task.isImportant, task.isUrgent)
-                        },
-                        onUpdateTask = { updated ->
-                            viewModel.updateTask(updated)
+                item {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(
+                            items = tasks,
+                            key = { it.id }
+                        ) { task ->
+                            Box(modifier = Modifier.width(180.dp)) {
+                                CompactTaskCard(
+                                    task = task,
+                                    onToggleComplete = { viewModel.toggleTaskCompletion(task) },
+                                    onEdit = { taskToEdit = task },
+                                    onDelete = { viewModel.deleteTask(task) },
+                                    onUpdateTask = { viewModel.updateTask(it) },
+                                    onPostponeTask = { viewModel.postponeTask(it) },
+                                    onViewDetails = { taskToViewDetailsId = task.id }
+                                )
+                            }
                         }
-                    )
+                    }
                 }
             }
+
+            // 5. Category scroll list
+            item {
+                Text(
+                    text = "Категории",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)
+                )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // "Все" Chip helper
+                    val isAllSelected = selectedCategory == "Все"
+                    FilterChip(
+                        selected = isAllSelected,
+                        onClick = { viewModel.selectedCategory.value = "Все" },
+                        label = { Text(text = "Все задачи") },
+                        leadingIcon = {
+                            Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            iconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isAllSelected,
+                            borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                            selectedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.testTag("category_chip_All")
+                    )
+
+                    Categories.forEach { cat ->
+                        val isCatSelected = selectedCategory == cat.name
+                        FilterChip(
+                            selected = isCatSelected,
+                            onClick = { viewModel.selectedCategory.value = cat.name },
+                            label = { Text(text = cat.name) },
+                            leadingIcon = {
+                                Icon(imageVector = cat.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = cat.color,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary, // Since custom categories may vary, map to standard onPrimary
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                iconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isCatSelected,
+                                borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                selectedBorderColor = Color.Transparent
+                            ),
+                            modifier = Modifier.testTag("category_chip_${cat.name}")
+                        )
+                    }
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
         }
     } else if (activeTab == 1) {
         // Section 2: Eisenhower Matrix view inside a single scrolling LazyColumn!
@@ -955,7 +1279,7 @@ fun TaskDashboardScreen(
                             color = Color(0xFFF59E0B), // Amber/Orange
                             isSelected = selectedQuadrant == 3,
                             onClick = { selectedQuadrant = 3 },
-                            icon = Icons.Default.Reply,
+                            icon = Icons.AutoMirrored.Filled.Reply,
                             modifier = Modifier.weight(1f).testTag("matrix_quadrant_3")
                         )
 
@@ -1086,7 +1410,10 @@ fun TaskDashboardScreen(
                         },
                         onUpdateTask = { updated ->
                             viewModel.updateTask(updated)
-                        }
+                        },
+                        onPostponeTask = { viewModel.postponeTask(it) },
+                        allTasks = tasks,
+                        onViewDetails = { taskToViewDetailsId = task.id }
                     )
                 }
             }
@@ -1120,17 +1447,334 @@ fun TaskDashboardScreen(
         )
     }
 
+    // Task Completion Celebration & Detail Reward Report Dialog
+    completionReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearCompletionReport() },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Celebration,
+                        contentDescription = null,
+                        tint = activeAccentColor,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "Задача выполнена! 🎉",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Task Name card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = activeAccentColor.copy(alpha = 0.08f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = report.taskTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Отличная работа! Баланс XP успешно пополнен.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                    }
+
+                    // 1. Subtasks completion tracking
+                    Column {
+                        Text(
+                            text = "📊 Прогресс подзадач",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        if (report.totalSubtasks > 0) {
+                            val percent = ((report.completedSubtasks.toFloat() / report.totalSubtasks) * 100).toInt()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Выполнено: ${report.completedSubtasks} из ${report.totalSubtasks}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "$percent%",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = activeAccentColor
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { report.completedSubtasks.toFloat() / report.totalSubtasks },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                                color = activeAccentColor,
+                                trackColor = activeAccentColor.copy(alpha = 0.15f)
+                            )
+                        } else {
+                            Text(
+                                text = "У этой задачи не было подзадач.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+
+                    // 2. Reward Calculation details
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "🎯 Расчёт награды XP",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        // Base XP
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Базовые XP (по лимиту/приоритету):",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                            Text(
+                                text = "${report.baseXp} XP",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+
+                        // Schedule Factor (Overdue / -20%)
+                        if (report.scheduleFactor != 1.0f) {
+                            val percentSign = if (report.scheduleFactor < 1.0f) "-20% (Просрочено)" else "Без штрафа"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Множитель времени сдачи:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = percentSign,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (report.scheduleFactor < 1.0f) Color(0xFFEF4444) else activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Schedule Bonus (Early completion: +10 XP)
+                        if (report.scheduleBonus > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🚀 Бонус за досрочное выполнение:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+${report.scheduleBonus} XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Same day completion bonus (+5 XP)
+                        if (report.sameDayBonus > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "✨ В день создания задачи:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+${report.sameDayBonus} XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Focus Mode Bonus (+20 XP)
+                        if (report.isFocusMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🧘 Режим глубокого фокуса:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+20 XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Deadline scheduled (+15 XP)
+                        if (report.isDeadline) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "📅 Наличие дедлайна:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+15 XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Eisenhower Q1 (+25 XP)
+                        if (report.isEisenhower) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🔥 Квадрант I (Важно и Срочно):",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+25 XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Deep focus duration (>25m elapsed) (+30 XP)
+                        if (report.isDeepFocus) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "⏳ Качественное время работы (>25 мин):",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "+30 XP",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        // Multiplier Series Streak (+10%, +25%, +50%)
+                        if (report.seriesMultiplier > 1.0f) {
+                            val streakPercent = when (report.seriesMultiplier) {
+                                1.50f -> "+50% за серию (10+ дней)"
+                                1.25f -> "+25% за серию (5+ дней)"
+                                1.10f -> "+10% за серию (3+ дней)"
+                                else -> "+${((report.seriesMultiplier - 1.0f) * 100).toInt()}%"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "🔥 Множитель за серию дней:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Text(
+                                    text = "x${report.seriesMultiplier} ($streakPercent)",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = activeAccentColor
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // Total final XP granted
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Итоговые XP:",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "+${report.finalXp} XP",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = activeAccentColor
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.clearCompletionReport() },
+                    colors = ButtonDefaults.buttonColors(containerColor = activeAccentColor)
+                ) {
+                    Text("Отлично!", color = Color.White)
+                }
+            }
+        )
+    }
+
+    if (showAiAssistantDialog) {
+        GeminiChatDialog(
+            viewModel = viewModel,
+            onDismiss = { showAiAssistantDialog = false }
+        )
+    }
+
     // Modal adding form dialog
     if (showAddDialog || taskTemplateForAdd != null) {
         val template = taskTemplateForAdd
         TaskAddEditDialog(
             task = template,
+            allAvailableTasks = tasks,
             onDismiss = {
                 showAddDialog = false
                 taskTemplateForAdd = null
             },
-            onSave = { title, description, priority, category, dueDate, isImportant, isUrgent ->
-                viewModel.addTask(title, description, priority, category, dueDate, isImportant, isUrgent)
+            onSave = { title, description, priority, category, dueDate, isImportant, isUrgent, subtasks, linkedTaskIds ->
+                viewModel.addTask(title, description, priority, category, dueDate, isImportant, isUrgent, subtasks, linkedTaskIds)
                 showAddDialog = false
                 taskTemplateForAdd = null
             }
@@ -1142,8 +1786,9 @@ fun TaskDashboardScreen(
         val currentTask = taskToEdit!!
         TaskAddEditDialog(
             task = currentTask,
+            allAvailableTasks = tasks,
             onDismiss = { taskToEdit = null },
-            onSave = { title, description, priority, category, dueDate, isImportant, isUrgent ->
+            onSave = { title, description, priority, category, dueDate, isImportant, isUrgent, subtasks, linkedTaskIds ->
                 val updatedTask = currentTask.copy(
                     title = title.trim(),
                     description = description.trim(),
@@ -1152,9 +1797,37 @@ fun TaskDashboardScreen(
                     dueDate = dueDate,
                     isImportant = isImportant,
                     isUrgent = isUrgent
-                )
+                ).withSubtasks(subtasks).withLinkedTasks(linkedTaskIds)
                 viewModel.updateTask(updatedTask)
                 taskToEdit = null
+            }
+        )
+    }
+
+    // Modal task details viewer dialog
+    if (taskToViewDetails != null) {
+        val currentTask = taskToViewDetails!!
+        com.example.ui.TaskDetailDialog(
+            task = currentTask,
+            allTasks = tasks,
+            onDismiss = { taskToViewDetailsId = null },
+            onUpdateTask = { updated ->
+                viewModel.updateTask(updated)
+            },
+            onEdit = {
+                taskToEdit = currentTask
+            },
+            onDelete = {
+                viewModel.deleteTask(currentTask)
+            },
+            onPostponeTask = {
+                viewModel.postponeTask(it)
+            },
+            onDuplicate = {
+                viewModel.addTask(currentTask.title, currentTask.description, currentTask.priority, currentTask.category, currentTask.dueDate, currentTask.isImportant, currentTask.isUrgent)
+            },
+            onNavigateToTask = { targetId ->
+                taskToViewDetailsId = targetId
             }
         )
     }
@@ -1346,7 +2019,7 @@ fun QuadrantSelectionCard(
             width = if (isSelected) 2.dp else 1.dp,
             color = if (isSelected) color else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
         ),
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(
             modifier = Modifier

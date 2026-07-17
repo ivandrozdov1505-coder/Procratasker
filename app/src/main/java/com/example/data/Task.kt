@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.Ignore
 import androidx.room.PrimaryKey
 
 enum class TaskPriority(val displayName: String, val level: Int) {
@@ -32,14 +33,21 @@ data class Task(
     val isImportant: Boolean = false,
     val isUrgent: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
-    val subtasksRaw: String = ""
+    val subtasksRaw: String = "",
+    val completedAt: Long? = null,
+    val linkedTaskIdsRaw: String = ""
 ) {
     val priority: TaskPriority
         get() = TaskPriority.fromLevel(priorityLevel)
 
+    @Ignore
+    @Transient
+    private var _cachedSubtasks: List<Subtask>? = null
+
     fun getSubtasks(): List<Subtask> {
-        if (subtasksRaw.isBlank()) return emptyList()
-        return subtasksRaw.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
+        _cachedSubtasks?.let { return it }
+        val parsed = if (subtasksRaw.isBlank()) emptyList()
+        else subtasksRaw.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
             val parts = line.split(";")
             if (parts.size >= 2) {
                 Subtask(parts[0], parts[1].toBoolean())
@@ -47,10 +55,32 @@ data class Task(
                 null
             }
         }
+        _cachedSubtasks = parsed
+        return parsed
     }
 
     fun withSubtasks(list: List<Subtask>): Task {
         val raw = list.joinToString("\n") { "${it.title.replace(";", "").replace("\n", "")};${it.isDone}" }
-        return this.copy(subtasksRaw = raw)
+        val t = this.copy(subtasksRaw = raw)
+        t._cachedSubtasks = list
+        return t
+    }
+
+    @Ignore
+    @Transient
+    private var _cachedLinkedTasks: List<Int>? = null
+
+    fun getLinkedTaskIds(): List<Int> {
+        _cachedLinkedTasks?.let { return it }
+        val parsed = if (linkedTaskIdsRaw.isBlank()) emptyList()
+        else linkedTaskIdsRaw.split(",").mapNotNull { it.trim().toIntOrNull() }
+        _cachedLinkedTasks = parsed
+        return parsed
+    }
+
+    fun withLinkedTasks(ids: List<Int>): Task {
+        val t = this.copy(linkedTaskIdsRaw = ids.joinToString(","))
+        t._cachedLinkedTasks = ids
+        return t
     }
 }

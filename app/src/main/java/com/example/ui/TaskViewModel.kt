@@ -7,14 +7,20 @@ import com.example.data.Task
 import com.example.data.TaskPriority
 import com.example.data.TaskRepository
 import com.example.data.GamificationProfile
+import com.example.data.Subtask
 import com.example.utils.ReminderManager
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Calendar
+import android.content.Context
+import android.util.Log
 
 enum class SortOption(val displayName: String) {
     BY_PRIORITY("По приоритету"),
@@ -29,9 +35,173 @@ enum class StatusFilter(val displayName: String) {
 }
 
 class TaskViewModel(
+    private val context: Context,
     private val repository: TaskRepository,
-    private val reminderManager: ReminderManager
+    private val reminderManager: ReminderManager,
+    private val backupManager: com.example.utils.BackupManager
 ) : ViewModel() {
+    private val cloudSyncManager = com.example.utils.CloudSyncManager(context)
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Determine if Room database is empty
+                val currentTasks = repository.allTasks.first()
+                val currentProfile = repository.gamificationProfile.first()
+                
+                val isDbEmpty = currentTasks.isEmpty() && (currentProfile == null || (currentProfile.level == 1 && currentProfile.currentXp == 0 && currentProfile.totalXp == 0))
+                
+                if (isDbEmpty) {
+                    var restoredFromCloud = false
+                    val email = googleUserEmail.value
+                    if (isGoogleLoggedIn.value && email != null) {
+                        try {
+                            val cloudData = cloudSyncManager.fetchFromCloud(email)
+                            if (cloudData != null) {
+                                val parsed = backupManager.parseBackupJsonString(cloudData)
+                                if (parsed != null) {
+                                    val (tasks, profile) = parsed
+                                    if (tasks.isNotEmpty() || profile != null) {
+                                        Log.d("TaskViewModel", "Restoring ${tasks.size} tasks and profile from cloud on startup...")
+                                        tasks.forEach { repository.insert(it) }
+                                        if (profile != null) repository.updateProfile(profile)
+                                        toastEvents.emit("Данные успешно синхронизированы из облака!")
+                                        restoredFromCloud = true
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.e("TaskViewModel", "Error fetching from cloud on startup", e)
+                        }
+                    }
+
+                    if (!restoredFromCloud) {
+                        val backup = backupManager.loadBackup()
+                        if (backup != null) {
+                            val (tasks, profile) = backup
+                            if (tasks.isNotEmpty() || profile != null) {
+                                Log.d("TaskViewModel", "Restoring ${tasks.size} tasks and profile from local backup...")
+                                tasks.forEach { task ->
+                                    repository.insert(task)
+                                }
+                                if (profile != null) {
+                                    repository.updateProfile(profile)
+                                }
+                                toastEvents.emit("Данные успешно восстановлены из локальной копии!")
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("TaskViewModel", "Error restoring from backup on startup", e)
+            }
+
+            // Continuously observe changes and save backup in background
+            combine(repository.allTasks, repository.gamificationProfile) { t, p ->
+                Pair(t, p)
+            }.collectLatest { (t, p) ->
+                try {
+                    if (t.isNotEmpty() || p != null) {
+                        val profile = p ?: GamificationProfile()
+                        backupManager.saveBackup(t, profile)
+                        
+                        // Sync to Cloud
+                        val email = googleUserEmail.value
+                        if (isGoogleLoggedIn.value && email != null) {
+                            val jsonStr = backupManager.getBackupJsonString(t, profile)
+                            cloudSyncManager.syncToCloud(email, jsonStr)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e("TaskViewModel", "Error autosaving backup", e)
+                }
+            }
+        }
+    }
+
+    fun resetAllData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                backupManager.deleteBackup()
+                repository.deleteAllTasks()
+                repository.deleteGamificationProfile()
+                toastEvents.emit("Все данные успешно сброшены!")
+                confettiEvents.emit(Unit)
+            } catch (e: Exception) {
+                Log.e("TaskViewModel", "Error resetting all data", e)
+                toastEvents.emit("Ошибка при сбросе данных")
+            }
+        }
+    }
+
+    // Google Auth States
+    private val sharedPrefs = context.getSharedPreferences("todozen_auth_prefs", Context.MODE_PRIVATE)
+    
+    val googleUserEmail = MutableStateFlow<String?>(sharedPrefs.getString("user_email", null))
+    val googleUserName = MutableStateFlow<String?>(sharedPrefs.getString("user_name", null))
+    val googleUserPhotoUrl = MutableStateFlow<String?>(sharedPrefs.getString("user_photo_url", null))
+    val isGoogleLoggedIn = MutableStateFlow<Boolean>(sharedPrefs.getBoolean("is_logged_in", false))
+
+    fun loginWithGoogle(email: String, name: String, photoUrl: String? = null) {
+        sharedPrefs.edit().apply {
+            putString("user_email", email)
+            putString("user_name", name)
+            putString("user_photo_url", photoUrl)
+            putBoolean("is_logged_in", true)
+            apply()
+        }
+        googleUserEmail.value = email
+        googleUserName.value = name
+        googleUserPhotoUrl.value = photoUrl
+        isGoogleLoggedIn.value = true
+        
+        viewModelScope.launch(Dispatchers.IO) {
+            val welcomeText = "Добро пожаловать в TodoZen, $name ($email)! 🌌 Подключение через Google аккаунт успешно верифицировано. Все системные операции и ИИ-помощник Gemini теперь доступны в вашем профиле."
+            val updatedHistory = chatMessages.value.toMutableList()
+            updatedHistory.add(ChatMessage("model", welcomeText))
+            chatMessages.value = updatedHistory
+            toastEvents.emit("Вы вошли как $name. Синхронизация данных...")
+
+            // Try to download data from Cloud Sync
+            val cloudData = cloudSyncManager.fetchFromCloud(email)
+            if (cloudData != null) {
+                val parsed = backupManager.parseBackupJsonString(cloudData)
+                if (parsed != null) {
+                    val (tasks, profile) = parsed
+                    if (tasks.isNotEmpty() || profile != null) {
+                        Log.d("TaskViewModel", "Restoring ${tasks.size} tasks from cloud backup...")
+                        repository.deleteAllTasks()
+                        tasks.forEach { task ->
+                            repository.insert(task)
+                        }
+                        if (profile != null) {
+                            repository.updateProfile(profile)
+                        }
+                        toastEvents.emit("Данные успешно синхронизированы из облака!")
+                    }
+                }
+            } else {
+                // If cloud data is null, perform an initial sync to upload local data
+                val t = repository.allTasks.first()
+                val p = repository.gamificationProfile.first() ?: GamificationProfile()
+                val jsonStr = backupManager.getBackupJsonString(t, p)
+                cloudSyncManager.syncToCloud(email, jsonStr)
+                toastEvents.emit("Локальные данные отправлены в облако.")
+            }
+        }
+    }
+
+    fun logoutFromGoogle() {
+        sharedPrefs.edit().clear().apply()
+        googleUserEmail.value = null
+        googleUserName.value = null
+        googleUserPhotoUrl.value = null
+        isGoogleLoggedIn.value = false
+        
+        viewModelScope.launch {
+            toastEvents.emit("Вы успешно вышли из Google")
+        }
+    }
 
     // Inputs for search, category filter, status filter, and sorting
     val searchQuery = MutableStateFlow("")
@@ -51,8 +221,15 @@ class TaskViewModel(
     val xpGainedEvents = MutableSharedFlow<Int>(extraBufferCapacity = 64)
     val toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val confettiEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 64)
+    val completionReport = MutableStateFlow<TaskCompletionReport?>(null)
+    val allTasks = repository.allTasks
+
+    fun clearCompletionReport() {
+        completionReport.value = null
+    }
 
     // Combined Flow containing final list of tasks based on all filters, sorts and Focus Mode
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     val filteredTasks: StateFlow<List<Task>> = combine(
         combine(repository.allTasks, gamificationProfile) { tasks, profile ->
             if (profile.focusModeActive) {
@@ -61,7 +238,7 @@ class TaskViewModel(
                 tasks
             }
         },
-        searchQuery,
+        searchQuery.debounce(300L),
         selectedCategory,
         selectedStatus,
         selectedSort
@@ -180,7 +357,9 @@ class TaskViewModel(
         category: String,
         dueDate: Long?,
         isImportant: Boolean,
-        isUrgent: Boolean
+        isUrgent: Boolean,
+        subtasks: List<Subtask> = emptyList(),
+        linkedTaskIds: List<Int> = emptyList()
     ) {
         viewModelScope.launch {
             val profile = gamificationProfile.value
@@ -203,7 +382,7 @@ class TaskViewModel(
                 dueDate = dueDate,
                 isImportant = isImportant,
                 isUrgent = isUrgent
-            )
+            ).withSubtasks(subtasks).withLinkedTasks(linkedTaskIds)
             val id = repository.insert(task)
             reminderManager.scheduleReminder(task.copy(id = id.toInt()))
 
@@ -231,6 +410,26 @@ class TaskViewModel(
         }
     }
 
+    fun postponeTask(task: Task) {
+        viewModelScope.launch {
+            val profile = gamificationProfile.value
+            val cost = 5
+            if (profile.currentXp >= cost) {
+                val updatedProfile = profile.copy(currentXp = profile.currentXp - cost)
+                repository.updateProfile(updatedProfile)
+                
+                val newDueDate = (task.dueDate ?: System.currentTimeMillis()) + 86_400_000L
+                val updatedTask = task.copy(dueDate = newDueDate)
+                repository.update(updatedTask)
+                reminderManager.scheduleReminder(updatedTask)
+                
+                toastEvents.emit("⏰ Задача отложена на 1 день! Списано 5 XP.")
+            } else {
+                toastEvents.emit("Недостаточно XP для переноса задачи! Нужно 5 XP.")
+            }
+        }
+    }
+
     fun toggleTaskCompletion(task: Task, completedInFocusMode: Boolean = false) {
         if (task.isCompleted) {
             viewModelScope.launch {
@@ -239,7 +438,7 @@ class TaskViewModel(
             return
         }
         viewModelScope.launch {
-            val updatedTask = task.copy(isCompleted = true)
+            val updatedTask = task.copy(isCompleted = true, completedAt = System.currentTimeMillis())
             repository.update(updatedTask)
             reminderManager.cancelReminder(updatedTask)
 
@@ -309,7 +508,25 @@ class TaskViewModel(
                 qualityBonus += 30 // Deep Focus / Long-running task Bonus
             }
 
-            val totalBaseXpToGrant = baseXp + sameDayBonus + qualityBonus
+            // Schedule-based modifiers (Earlier than due date: +10 XP, Day of due date: normal, Overdue: -20% base task cost/reward)
+            var scheduleBonus = 0
+            var scheduleFactor = 1.00f
+            if (task.dueDate != null) {
+                val todayStr = format.format(Date(currentTime))
+                val dueStr = format.format(Date(task.dueDate))
+                if (todayStr < dueStr) {
+                    scheduleBonus = 10
+                    toastEvents.emit("🚀 Выполнено раньше срока! Получено на 10 XP больше!")
+                } else if (todayStr > dueStr) {
+                    scheduleFactor = 0.80f
+                    toastEvents.emit("⏳ Выполнено с опозданием. Базовая стоимость снижена на -20%.")
+                } else {
+                    toastEvents.emit("🎯 Выполнено день в день!")
+                }
+            }
+
+            val adjustedBaseXp = (baseXp * scheduleFactor).toInt()
+            val totalBaseXpToGrant = adjustedBaseXp + sameDayBonus + qualityBonus + scheduleBonus
 
             // Task Series (Streak) Bonus: consecutive task completions
             val seriesMultiplier = when {
@@ -348,6 +565,30 @@ class TaskViewModel(
                 lastTaskCompletedDate = currentTime
             )
             repository.updateProfile(updatedProfile)
+
+            // Generate completion report for dialog
+            val subtaskList = task.getSubtasks()
+            val completedSubs = subtaskList.count { it.isDone }
+            val totalSubs = subtaskList.size
+
+            val report = TaskCompletionReport(
+                taskTitle = task.title,
+                completedSubtasks = completedSubs,
+                totalSubtasks = totalSubs,
+                baseXp = baseXp,
+                scheduleFactor = scheduleFactor,
+                scheduleBonus = scheduleBonus,
+                sameDayBonus = sameDayBonus,
+                qualityBonus = qualityBonus,
+                seriesMultiplier = seriesMultiplier,
+                finalXp = finalXpGranted,
+                isFocusMode = completedInFocusMode,
+                isDeadline = task.dueDate != null,
+                isEisenhower = task.isImportant && task.isUrgent,
+                isDeepFocus = currentTime - task.createdAt > 25 * 60 * 1000L,
+                streakCount = activeStreakCount
+            )
+            completionReport.value = report
 
             if (justReachedDailyGoal || task.isImportant || task.priority == TaskPriority.HIGH) {
                 confettiEvents.emit(Unit)
@@ -451,12 +692,16 @@ class TaskViewModel(
                     description = "Специальное задание хаоса для поддержания фокуса и энергии!",
                     priorityLevel = TaskPriority.HIGH.level,
                     category = "Челлендж",
-                    isImportant = true
+                    isImportant = true,
+                    isUrgent = true
                 )
                 repository.insert(challengeTask)
                 repository.updateProfile(
                     profile.copy(currentXp = profile.currentXp - cost)
                 )
+                toastEvents.emit("🔥 Новый челлендж призван: $randomChallenge!")
+            } else {
+                toastEvents.emit("Недостаточно XP для призыва челленджа! Нужно 20 XP.")
             }
         }
     }
@@ -474,6 +719,9 @@ class TaskViewModel(
                 repository.updateProfile(
                     profile.copy(currentXp = profile.currentXp - cost)
                 )
+                toastEvents.emit("⚡ Задача повышенна до важной!")
+            } else {
+                toastEvents.emit("Недостаточно XP для усиления задачи! Нужно 15 XP.")
             }
         }
     }
@@ -492,6 +740,9 @@ class TaskViewModel(
                 repository.updateProfile(
                     profile.copy(currentXp = profile.currentXp - cost)
                 )
+                toastEvents.emit("🌀 Приоритеты ваших активных задач успешно перемешаны!")
+            } else {
+                toastEvents.emit("Недостаточно XP или нет активных задач!")
             }
         }
     }
@@ -517,6 +768,9 @@ class TaskViewModel(
                         tasksRequiredForInvestment = requiredTasks
                     )
                 )
+                toastEvents.emit("📈 Инвестиция $amount XP запущена! Выполните $requiredTasks задач за 24 часа.")
+            } else {
+                toastEvents.emit("Недостаточно XP или инвестиционный фонд уже активен!")
             }
         }
     }
@@ -547,6 +801,13 @@ class TaskViewModel(
                     tasksRequiredForInvestment = 0
                 )
                 repository.updateProfile(updatedProfile)
+
+                val message = when {
+                    completed >= required -> "🔥 Высокая активность! Вы получили +30% прибыли: вернули $returnedXp XP!"
+                    completed >= required / 2 -> "📊 Средняя активность. Вы получили +10% прибыли: вернули $returnedXp XP!"
+                    else -> "📉 Низкая активность! Вы понесли убыток -10%: вернули только $returnedXp XP!"
+                }
+                toastEvents.emit(message)
             }
         }
     }
@@ -565,6 +826,9 @@ class TaskViewModel(
                         boostExpiresAt = expiresAt
                     )
                 )
+                toastEvents.emit("⚡ Тактическое усиление +20% XP успешно активировано на 24 часа!")
+            } else {
+                toastEvents.emit("Недостаточно XP для покупки буста! Нужно 50 XP.")
             }
         }
     }
@@ -574,6 +838,7 @@ class TaskViewModel(
             val profile = gamificationProfile.value
             if (profile.focusModeActive) {
                 repository.updateProfile(profile.copy(focusModeActive = false))
+                toastEvents.emit("🧘 Режим глубокого фокуса отключен.")
             } else {
                 val cost = 15
                 if (profile.currentXp >= cost) {
@@ -583,6 +848,9 @@ class TaskViewModel(
                             focusModeActive = true
                         )
                     )
+                    toastEvents.emit("🧘 Режим глубокого фокуса активирован (низкоприоритетные задачи скрыты)!")
+                } else {
+                    toastEvents.emit("Недостаточно XP для режима фокуса! Нужно 15 XP.")
                 }
             }
         }
@@ -600,6 +868,9 @@ class TaskViewModel(
                         lastActiveDate = System.currentTimeMillis()
                     )
                 )
+                toastEvents.emit("❄️ Серия дней заморожена! Ваша активность продлена на сегодня.")
+            } else {
+                toastEvents.emit("Недостаточно XP для заморозки! Нужно 40 XP.")
             }
         }
     }
@@ -616,10 +887,485 @@ class TaskViewModel(
                 repository.updateProfile(
                     profile.copy(currentXp = profile.currentXp - cost)
                 )
+                toastEvents.emit("⏰ Задача безопасно перенесена на 24 часа с сохранением серии!")
+            } else {
+                toastEvents.emit("Недостаточно XP для переноса с сохранением серии! Нужно 30 XP.")
             }
         }
     }
+
+    // --- Gemini AI Assistant Chat Support ---
+
+    val chatMessages = MutableStateFlow<List<ChatMessage>>(listOf(
+        ChatMessage("model", "Привет! Я твой игровой ИИ-наставник. Я могу помочь тебе управлять задачами, создавать расписания, отслеживать твою статистику и прогресс персонажа. Чем могу помочь? 😊")
+    ))
+    val isAiLoading = MutableStateFlow(false)
+
+    private fun getToolsDefinition(): List<com.example.utils.Tool> {
+        return listOf(
+            com.example.utils.Tool(
+                functionDeclarations = listOf(
+                    com.example.utils.FunctionDeclaration(
+                        name = "get_all_tasks",
+                        description = "Возвращает список всех текущих задач пользователя (включая ID, название, описание, статус выполнения, категорию, уровень приоритета и крайний срок)."
+                    ),
+                    com.example.utils.FunctionDeclaration(
+                        name = "get_profile_info",
+                        description = "Возвращает информацию о герое/профиле геймификации: уровень, текущий XP, общий XP, активная тема, страйк дней и суточные счетчики задач."
+                    ),
+                    com.example.utils.FunctionDeclaration(
+                        name = "add_task",
+                        description = "Добавляет новую задачу в список дел пользователя.",
+                        parameters = buildJsonObject {
+                            put("type", "OBJECT")
+                            putJsonObject("properties") {
+                                putJsonObject("title") {
+                                    put("type", "STRING")
+                                    put("description", "Название задачи")
+                                }
+                                putJsonObject("description") {
+                                    put("type", "STRING")
+                                    put("description", "Описание задачи (необязательно)")
+                                }
+                                putJsonObject("priority") {
+                                    put("type", "STRING")
+                                    put("description", "Приоритет: LOW, MEDIUM или HIGH (по умолчанию MEDIUM)")
+                                }
+                                putJsonObject("category") {
+                                    put("type", "STRING")
+                                    put("description", "Категория: Личное, Работа, Здоровье, Обучение, Спорт (по умолчанию Личное)")
+                                }
+                                putJsonObject("dueDateOffsetDays") {
+                                    put("type", "INTEGER")
+                                    put("description", "Крайний срок в виде смещения в днях от сегодня (0 = сегодня, 1 = завтра, 7 = через неделю)")
+                                }
+                                putJsonObject("isImportant") {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Важна ли задача (true/false)")
+                                }
+                                putJsonObject("isUrgent") {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Срочна ли задача (true/false)")
+                                }
+                            }
+                            putJsonArray("required") { add("title") }
+                        }
+                    ),
+                    com.example.utils.FunctionDeclaration(
+                        name = "complete_task",
+                        description = "Отмечает задачу как выполненную или невыполненную.",
+                        parameters = buildJsonObject {
+                            put("type", "OBJECT")
+                            putJsonObject("properties") {
+                                putJsonObject("id") {
+                                    put("type", "INTEGER")
+                                    put("description", "Уникальный ID задачи")
+                                }
+                                putJsonObject("isCompleted") {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Статус выполнения задачи (true = выполнена, false = активна)")
+                                }
+                            }
+                            putJsonArray("required") {
+                                add("id")
+                                add("isCompleted")
+                            }
+                        }
+                    ),
+                    com.example.utils.FunctionDeclaration(
+                        name = "delete_task",
+                        description = "Удаляет задачу с указанным ID из списка.",
+                        parameters = buildJsonObject {
+                            put("type", "OBJECT")
+                            putJsonObject("properties") {
+                                putJsonObject("id") {
+                                    put("type", "INTEGER")
+                                    put("description", "Уникальный ID задачи для удаления")
+                                }
+                            }
+                            putJsonArray("required") { add("id") }
+                        }
+                    ),
+                    com.example.utils.FunctionDeclaration(
+                        name = "update_task",
+                        description = "Обновляет параметры существующей задачи по её ID.",
+                        parameters = buildJsonObject {
+                            put("type", "OBJECT")
+                            putJsonObject("properties") {
+                                putJsonObject("id") {
+                                    put("type", "INTEGER")
+                                    put("description", "Уникальный ID обновляемой задачи")
+                                }
+                                putJsonObject("title") {
+                                    put("type", "STRING")
+                                    put("description", "Новое название задачи")
+                                }
+                                putJsonObject("description") {
+                                    put("type", "STRING")
+                                    put("description", "Новое описание")
+                                }
+                                putJsonObject("priority") {
+                                    put("type", "STRING")
+                                    put("description", "Новый приоритет (LOW, MEDIUM, HIGH)")
+                                }
+                                putJsonObject("category") {
+                                    put("type", "STRING")
+                                    put("description", "Новая категория")
+                                }
+                                putJsonObject("dueDateOffsetDays") {
+                                    put("type", "INTEGER")
+                                    put("description", "Новый крайний срок (смещение в днях от сегодня)")
+                                }
+                                putJsonObject("isImportant") {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Новый статус важности")
+                                }
+                                putJsonObject("isUrgent") {
+                                    put("type", "BOOLEAN")
+                                    put("description", "Новый статус срочности")
+                                }
+                            }
+                            putJsonArray("required") { add("id") }
+                        }
+                    )
+                )
+            )
+        )
+    }
+
+    private suspend fun executeToolLocally(name: String, args: JsonObject): JsonObject {
+        return withContext(Dispatchers.IO) {
+            try {
+                when (name) {
+                    "get_all_tasks" -> {
+                        val currentTasks = repository.allTasks.first()
+                        val jsonArr = buildJsonArray {
+                            currentTasks.forEach { task ->
+                                addJsonObject {
+                                    put("id", task.id)
+                                    put("title", task.title)
+                                    put("description", task.description)
+                                    put("isCompleted", task.isCompleted)
+                                    put("priority", task.priority.name)
+                                    put("category", task.category)
+                                    put("isImportant", task.isImportant)
+                                    put("isUrgent", task.isUrgent)
+                                    if (task.dueDate != null) {
+                                        put("dueDate", SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(task.dueDate)))
+                                    }
+                                }
+                            }
+                        }
+                        buildJsonObject {
+                            put("tasks", jsonArr)
+                        }
+                    }
+                    "get_profile_info" -> {
+                        val profile = repository.gamificationProfile.first() ?: GamificationProfile()
+                        buildJsonObject {
+                            put("level", profile.level)
+                            put("currentXp", profile.currentXp)
+                            put("totalXp", profile.totalXp)
+                            put("activeTheme", profile.activeTheme)
+                            put("streakCount", profile.streakCount)
+                            put("dailyTaskAddedCount", profile.dailyTaskAddedCount)
+                            put("dailyTaskCompletedCount", profile.dailyTaskCompletedCount)
+                            put("dailyXpEarned", profile.dailyXpEarned)
+                        }
+                    }
+                    "add_task" -> {
+                        val title = args["title"]?.jsonPrimitive?.content ?: "Без названия"
+                        val desc = args["description"]?.jsonPrimitive?.content ?: ""
+                        val priorityStr = args["priority"]?.jsonPrimitive?.content ?: "MEDIUM"
+                        val priority = try { TaskPriority.valueOf(priorityStr.uppercase()) } catch (e: Exception) { TaskPriority.MEDIUM }
+                        val category = args["category"]?.jsonPrimitive?.content ?: "Личное"
+                        val offsetDays = args["dueDateOffsetDays"]?.jsonPrimitive?.intOrNull
+                        val dueDate = if (offsetDays != null) {
+                            val cal = Calendar.getInstance()
+                            cal.add(Calendar.DAY_OF_YEAR, offsetDays)
+                            cal.timeInMillis
+                        } else null
+                        val isImportant = args["isImportant"]?.jsonPrimitive?.booleanOrNull ?: false
+                        val isUrgent = args["isUrgent"]?.jsonPrimitive?.booleanOrNull ?: false
+
+                        withContext(Dispatchers.Main) {
+                            addTask(title, desc, priority, category, dueDate, isImportant, isUrgent)
+                        }
+                        buildJsonObject {
+                            put("success", true)
+                            put("message", "Задача '$title' успешно создана")
+                        }
+                    }
+                    "complete_task" -> {
+                        val id = args["id"]?.jsonPrimitive?.int ?: 0
+                        val isCompleted = args["isCompleted"]?.jsonPrimitive?.boolean ?: true
+                        val currentTasks = repository.allTasks.first()
+                        val task = currentTasks.find { it.id == id }
+                        if (task != null) {
+                            if (task.isCompleted != isCompleted) {
+                                withContext(Dispatchers.Main) {
+                                    toggleTaskCompletion(task)
+                                }
+                            }
+                            buildJsonObject {
+                                put("success", true)
+                                put("message", "Статус выполнения задачи с ID $id изменен на $isCompleted")
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("success", false)
+                                put("message", "Задача с ID $id не найдена")
+                            }
+                        }
+                    }
+                    "delete_task" -> {
+                        val id = args["id"]?.jsonPrimitive?.int ?: 0
+                        val currentTasks = repository.allTasks.first()
+                        val task = currentTasks.find { it.id == id }
+                        if (task != null) {
+                            withContext(Dispatchers.Main) {
+                                deleteTask(task)
+                            }
+                            buildJsonObject {
+                                put("success", true)
+                                put("message", "Задача с ID $id успешно удалена")
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("success", false)
+                                put("message", "Задача с ID $id не найдена")
+                            }
+                        }
+                    }
+                    "update_task" -> {
+                        val id = args["id"]?.jsonPrimitive?.int ?: 0
+                        val currentTasks = repository.allTasks.first()
+                        val task = currentTasks.find { it.id == id }
+                        if (task != null) {
+                            val title = args["title"]?.jsonPrimitive?.content ?: task.title
+                            val desc = args["description"]?.jsonPrimitive?.content ?: task.description
+                            val priorityStr = args["priority"]?.jsonPrimitive?.content
+                            val priorityLevel = if (priorityStr != null) {
+                                try { TaskPriority.valueOf(priorityStr.uppercase()).level } catch (e: Exception) { task.priorityLevel }
+                            } else task.priorityLevel
+                            val category = args["category"]?.jsonPrimitive?.content ?: task.category
+                            val offsetDays = args["dueDateOffsetDays"]?.jsonPrimitive?.intOrNull
+                            val dueDate = if (offsetDays != null) {
+                                val cal = Calendar.getInstance()
+                                cal.add(Calendar.DAY_OF_YEAR, offsetDays)
+                                cal.timeInMillis
+                            } else if (args.containsKey("dueDateOffsetDays")) null else task.dueDate
+                            val isImportant = args["isImportant"]?.jsonPrimitive?.booleanOrNull ?: task.isImportant
+                            val isUrgent = args["isUrgent"]?.jsonPrimitive?.booleanOrNull ?: task.isUrgent
+                            
+                            val updated = task.copy(
+                                title = title,
+                                description = desc,
+                                priorityLevel = priorityLevel,
+                                category = category,
+                                dueDate = dueDate,
+                                isImportant = isImportant,
+                                isUrgent = isUrgent
+                            )
+                            withContext(Dispatchers.Main) {
+                                updateTask(updated)
+                            }
+                            buildJsonObject {
+                                put("success", true)
+                                put("message", "Задача с ID $id успешно обновлена")
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("success", false)
+                                put("message", "Задача с ID $id не найдена")
+                            }
+                        }
+                    }
+                    else -> {
+                        buildJsonObject {
+                            put("error", "Unknown function $name")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("TaskViewModel", "Error executing tool locally", e)
+                buildJsonObject {
+                    put("error", e.localizedMessage ?: "Unknown execution error")
+                }
+            }
+        }
+    }
+
+    fun sendAiMessage(userText: String) {
+        if (userText.isBlank() || isAiLoading.value) return
+        
+        viewModelScope.launch {
+            isAiLoading.value = true
+            
+            // Add User Message
+            val updatedHistory = chatMessages.value.toMutableList()
+            updatedHistory.add(ChatMessage("user", userText))
+            chatMessages.value = updatedHistory
+            
+            try {
+                val apiKey = com.example.BuildConfig.GEMINI_API_KEY
+                if (apiKey.isBlank() || apiKey == "MY_GEMINI_API_KEY") {
+                    updatedHistory.add(ChatMessage("model", "Ошибка: API-ключ Gemini не настроен. Пожалуйста, настройте его в панели Secrets в AI Studio."))
+                    chatMessages.value = updatedHistory
+                    isAiLoading.value = false
+                    return@launch
+                }
+                
+                val userEmailVal = googleUserEmail.value ?: "Guest"
+                val userNameVal = googleUserName.value ?: "Пользователь"
+                val systemPrompt = "Ты — игровой ИИ-наставник по имени TodoZen. Твой собеседник — авторизованный через Google пользователь: $userNameVal ($userEmailVal). Твоя миссия — помогать пользователю достигать целей, организовывать дела, прокачивать уровень и отслеживать показатели. Ты можешь выполнять действия над задачами напрямую, используя вызовы функций (tools). Если пользователь хочет добавить, удалить, обновить или выполнить задачу, ВСЕГДА используй соответствующий инструмент. Отвечай дружелюбно, на русском языке, в игровом подбадривающем стиле!"
+                
+                // Keep only last 20 messages to fit token limits elegantly
+                val recentMessages = if (chatMessages.value.size > 20) chatMessages.value.takeLast(20) else chatMessages.value
+                
+                val contents = recentMessages.map { msg ->
+                    com.example.utils.Content(
+                        role = if (msg.role == "user") "user" else "model",
+                        parts = listOf(com.example.utils.Part(text = msg.text))
+                    )
+                }
+                
+                val request = com.example.utils.GenerateContentRequest(
+                    contents = contents,
+                    tools = getToolsDefinition(),
+                    systemInstruction = com.example.utils.Content(
+                        parts = listOf(com.example.utils.Part(text = systemPrompt))
+                    )
+                )
+                
+                val response = com.example.utils.GeminiRetrofitClient.service.generateContent(apiKey, request)
+                val candidate = response.candidates?.firstOrNull()
+                val responseContent = candidate?.content
+                val firstPart = responseContent?.parts?.firstOrNull()
+                
+                if (firstPart?.functionCall != null) {
+                    val call = firstPart.functionCall
+                    val funcName = call.name
+                    val funcArgs = call.args ?: buildJsonObject {}
+                    
+                    Log.d("TaskViewModel", "Gemini requested tool execution: $funcName with args $funcArgs")
+                    
+                    val executionResult = executeToolLocally(funcName, funcArgs)
+                    
+                    // Build continuation sequence
+                    val continuationContents = mutableListOf<com.example.utils.Content>()
+                    
+                    recentMessages.dropLast(1).forEach { msg ->
+                        continuationContents.add(
+                            com.example.utils.Content(
+                                role = if (msg.role == "user") "user" else "model",
+                                parts = listOf(com.example.utils.Part(text = msg.text))
+                            )
+                        )
+                    }
+                    
+                    continuationContents.add(
+                        com.example.utils.Content(
+                            role = "user",
+                            parts = listOf(com.example.utils.Part(text = userText))
+                        )
+                    )
+                    
+                    continuationContents.add(
+                        com.example.utils.Content(
+                            role = "model",
+                            parts = responseContent.parts
+                        )
+                    )
+                    
+                    continuationContents.add(
+                        com.example.utils.Content(
+                            role = "user",
+                            parts = listOf(
+                                com.example.utils.Part(
+                                    functionResponse = com.example.utils.FunctionResponse(
+                                        name = funcName,
+                                        response = executionResult
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    
+                    val finalRequest = com.example.utils.GenerateContentRequest(
+                        contents = continuationContents,
+                        tools = getToolsDefinition(),
+                        systemInstruction = com.example.utils.Content(
+                            parts = listOf(com.example.utils.Part(text = systemPrompt))
+                        )
+                    )
+                    
+                    val finalResponse = com.example.utils.GeminiRetrofitClient.service.generateContent(apiKey, finalRequest)
+                    val finalCandidate = finalResponse.candidates?.firstOrNull()
+                    val finalText = finalCandidate?.content?.parts?.firstOrNull()?.text ?: "Готово! Я выполнил действие."
+                    
+                    val finalHistory = chatMessages.value.toMutableList()
+                    finalHistory.add(ChatMessage("model", finalText))
+                    chatMessages.value = finalHistory
+                } else {
+                    val text = firstPart?.text ?: "Я не смог распознать запрос."
+                    val finalHistory = chatMessages.value.toMutableList()
+                    finalHistory.add(ChatMessage("model", text))
+                    chatMessages.value = finalHistory
+                }
+            } catch (e: retrofit2.HttpException) {
+                val errorBody = e.response()?.errorBody()?.string()
+                Log.e("TaskViewModel", "HTTP Error in Gemini flow: $errorBody", e)
+                val errorMsg = if (!errorBody.isNullOrBlank()) {
+                    "Ошибка соединения (HTTP ${e.code()}): $errorBody"
+                } else {
+                    "Ошибка соединения: ${e.localizedMessage}"
+                }
+                val finalHistory = chatMessages.value.toMutableList()
+                finalHistory.add(ChatMessage("model", errorMsg))
+                chatMessages.value = finalHistory
+            } catch (e: Exception) {
+                Log.e("TaskViewModel", "Error in Gemini flow", e)
+                val finalHistory = chatMessages.value.toMutableList()
+                finalHistory.add(ChatMessage("model", "Ошибка соединения с ИИ: ${e.localizedMessage}"))
+                chatMessages.value = finalHistory
+            } finally {
+                isAiLoading.value = false
+            }
+        }
+    }
+
+    fun clearChatHistory() {
+        chatMessages.value = listOf(
+            ChatMessage("model", "История чата очищена. Готов к новым игровым приключениям! Чем могу помочь? 😊")
+        )
+    }
 }
+
+@Serializable
+data class ChatMessage(
+    val role: String,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class TaskCompletionReport(
+    val taskTitle: String,
+    val completedSubtasks: Int,
+    val totalSubtasks: Int,
+    val baseXp: Int,
+    val scheduleFactor: Float,
+    val scheduleBonus: Int,
+    val sameDayBonus: Int,
+    val qualityBonus: Int,
+    val seriesMultiplier: Float,
+    val finalXp: Int,
+    val isFocusMode: Boolean,
+    val isDeadline: Boolean,
+    val isEisenhower: Boolean,
+    val isDeepFocus: Boolean,
+    val streakCount: Int
+)
 
 data class TaskStats(
     val total: Int = 0,
@@ -630,13 +1376,15 @@ data class TaskStats(
 )
 
 class TaskViewModelFactory(
+    private val context: Context,
     private val repository: TaskRepository,
-    private val reminderManager: ReminderManager
+    private val reminderManager: ReminderManager,
+    private val backupManager: com.example.utils.BackupManager
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(TaskViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return TaskViewModel(repository, reminderManager) as T
+            return TaskViewModel(context, repository, reminderManager, backupManager) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

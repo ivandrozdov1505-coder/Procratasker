@@ -20,6 +20,12 @@ interface TaskDao {
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteTaskById(id: Int)
 
+    @Query("DELETE FROM tasks")
+    suspend fun deleteAllTasks()
+
+    @Query("DELETE FROM gamification_profile")
+    suspend fun deleteGamificationProfile()
+
     // --- Gamification Profile Support ---
 
     @Query("SELECT * FROM gamification_profile WHERE id = 1 LIMIT 1")

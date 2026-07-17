@@ -21,6 +21,14 @@ class TaskRepository(private val taskDao: TaskDao) {
         taskDao.deleteTaskById(id)
     }
 
+    suspend fun deleteAllTasks() {
+        taskDao.deleteAllTasks()
+    }
+
+    suspend fun deleteGamificationProfile() {
+        taskDao.deleteGamificationProfile()
+    }
+
     // --- Gamification Repository Methods ---
 
     val gamificationProfile: Flow<GamificationProfile?> = taskDao.getGamificationProfile()

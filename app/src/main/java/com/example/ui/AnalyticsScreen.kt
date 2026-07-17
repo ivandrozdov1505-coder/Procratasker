@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
@@ -74,7 +75,7 @@ fun AdvancedAnalyticsScreen(
                 onClick = onBack,
                 modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), CircleShape)
             ) {
-                Icon(imageVector = Icons.Default.ArrowBack, contentDescription = "Назад", tint = MaterialTheme.colorScheme.primary)
+                Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад", tint = MaterialTheme.colorScheme.primary)
             }
             Text(
                 "Кабинет Героя",
@@ -269,7 +270,7 @@ fun AdvancedAnalyticsScreen(
                 .fillMaxWidth()
         ) {
             when (subTabSelected) {
-                0 -> StatsTabContent(tasks, stats, profile)
+                0 -> StatsTabContent(tasks, stats, profile, onResetAllData = { viewModel.resetAllData() })
                 1 -> ThemesTabContent(profile, viewModel)
                 2 -> ChaosAndBoostsTabContent(tasks, profile, viewModel)
                 3 -> InvestmentTabContent(profile, viewModel)
@@ -284,7 +285,8 @@ fun AdvancedAnalyticsScreen(
 fun StatsTabContent(
     tasks: List<Task>,
     stats: TaskStats,
-    profile: GamificationProfile
+    profile: GamificationProfile,
+    onResetAllData: () -> Unit
 ) {
     val totalTimeSavedStr = "${stats.completed * 25} мин"
     val levelTier = (stats.completed / 5) + 1
@@ -339,7 +341,7 @@ fun StatsTabContent(
 
         // Gorgeous line chart of productivity
         Card(
-            modifier = Modifier.fillMaxWidth().height(240.dp),
+            modifier = Modifier.fillMaxWidth().height(260.dp),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
         ) {
@@ -349,23 +351,68 @@ fun StatsTabContent(
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val outlineColor = MaterialTheme.colorScheme.outline
                 val surfaceColor = MaterialTheme.colorScheme.surface
                 
-                // Gamified stats tracking historical completions
-                val points = listOf(1f, 3f, 2f, 5f, 4f, 7f, (stats.completed % 10).toFloat() + 1f)
-                
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val maxPoint = points.maxOrNull() ?: 1f
-                    val stepX = size.width / (points.size - 1)
-                    val stepY = size.height / (maxPoint + 2f)
+                // Real stats tracking historical completions
+                val points = remember(tasks) {
+                    val dailyCompletedCounts = FloatArray(7) { 0f }
+                    val dayStartTimes = LongArray(7)
+                    val dayEndTimes = LongArray(7)
 
-                    // Draw subtle grid lines
-                    for (i in 0..maxPoint.toInt() + 1) {
-                        val y = size.height - (i * stepY)
+                    for (i in 0..6) {
+                        val cal = Calendar.getInstance()
+                        cal.add(Calendar.DAY_OF_YEAR, - (6 - i))
+                        
+                        cal.set(Calendar.HOUR_OF_DAY, 0)
+                        cal.set(Calendar.MINUTE, 0)
+                        cal.set(Calendar.SECOND, 0)
+                        cal.set(Calendar.MILLISECOND, 0)
+                        dayStartTimes[i] = cal.timeInMillis
+                        
+                        cal.set(Calendar.HOUR_OF_DAY, 23)
+                        cal.set(Calendar.MINUTE, 59)
+                        cal.set(Calendar.SECOND, 59)
+                        cal.set(Calendar.MILLISECOND, 999)
+                        dayEndTimes[i] = cal.timeInMillis
+                    }
+
+                    tasks.filter { it.isCompleted }.forEach { task ->
+                        val compTime = task.completedAt ?: task.createdAt
+                        for (i in 0..6) {
+                            if (compTime in dayStartTimes[i]..dayEndTimes[i]) {
+                                dailyCompletedCounts[i] += 1f
+                                break
+                            }
+                        }
+                    }
+                    dailyCompletedCounts.toList()
+                }
+
+                val dayLabels = remember {
+                    val labels = mutableListOf<String>()
+                    val sdf = java.text.SimpleDateFormat("EE", java.util.Locale("ru"))
+                    for (i in 0..6) {
+                        val cal = Calendar.getInstance()
+                        cal.add(Calendar.DAY_OF_YEAR, - (6 - i))
+                        labels.add(sdf.format(cal.time).replaceFirstChar { it.uppercase() })
+                    }
+                    labels
+                }
+                
+                Canvas(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val maxPoint = max(1f, points.maxOrNull() ?: 1f)
+                    val verticalPadding = 12.dp.toPx()
+                    val chartHeight = size.height - 2 * verticalPadding
+                    val stepX = size.width / (points.size - 1)
+                    val stepY = chartHeight / maxPoint
+
+                    // Draw subtle grid lines (0%, 33%, 66%, 100%)
+                    for (i in 0..3) {
+                        val y = verticalPadding + chartHeight * (i / 3f)
                         drawLine(
                             color = outlineColor.copy(alpha = 0.15f),
                             start = Offset(0f, y),
@@ -378,12 +425,12 @@ fun StatsTabContent(
                     val path = Path()
                     points.forEachIndexed { index, point ->
                         val x = index * stepX
-                        val y = size.height - (point * stepY)
+                        val y = size.height - verticalPadding - (point * stepY)
                         if (index == 0) {
                             path.moveTo(x, y)
                         } else {
                             val prevX = (index - 1) * stepX
-                            val prevY = size.height - (points[index - 1] * stepY)
+                            val prevY = size.height - verticalPadding - (points[index - 1] * stepY)
                             val cx = (prevX + x) / 2
                             path.cubicTo(cx, prevY, cx, y, x, y)
                         }
@@ -398,7 +445,7 @@ fun StatsTabContent(
                     // Mark nodes with customized bullets
                     points.forEachIndexed { index, point ->
                         val x = index * stepX
-                        val y = size.height - (point * stepY)
+                        val y = size.height - verticalPadding - (point * stepY)
                         drawCircle(
                             color = surfaceColor,
                             radius = 5.dp.toPx(),
@@ -409,6 +456,33 @@ fun StatsTabContent(
                             radius = 3.dp.toPx(),
                             center = Offset(x, y)
                         )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    dayLabels.forEachIndexed { index, label ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.width(36.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "${points[index].toInt()}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 9.sp),
+                                color = if (points[index] > 0f) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -474,6 +548,94 @@ fun StatsTabContent(
                     }
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // System Settings & Full Reset section
+        var showResetConfirm by remember { mutableStateOf(false) }
+
+        Card(
+            modifier = Modifier.fillMaxWidth().wrapContentHeight(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        "Управление данными",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "Вы можете полностью сбросить все ваши сохраненные задачи, категории, достижения и уровни. Это действие необратимо.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = { showResetConfirm = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(imageVector = Icons.Default.DeleteForever, contentDescription = null)
+                        Text("Полный сброс приложения", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (showResetConfirm) {
+            AlertDialog(
+                onDismissRequest = { showResetConfirm = false },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Text("Подтвердите сброс", fontWeight = FontWeight.Bold)
+                    }
+                },
+                text = {
+                    Text("Вы действительно хотите полностью стереть все задачи и обнулить уровень вашего героя? Это удалит также и резервные копии.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showResetConfirm = false
+                            onResetAllData()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Да, удалить всё", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResetConfirm = false }) {
+                        Text("Отмена")
+                    }
+                }
+            )
         }
         
         Spacer(modifier = Modifier.height(40.dp))
@@ -911,8 +1073,8 @@ fun InvestmentTabContent(
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    LinearProgressIndicator(
-                        progress = investRatio.coerceIn(0f, 1f),
+                    LinearProgressIndicator(progress = { investRatio.coerceIn(0f, 1f) }, 
+                        
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
